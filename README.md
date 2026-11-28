@@ -1,5 +1,8 @@
 # gitview
 
+[![CI](https://github.com/s4mux/gitview/actions/workflows/ci.yml/badge.svg)](https://github.com/s4mux/gitview/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 See what you and your colleagues have been working on — branches, commits,
 diffs and submodules — without leaving the terminal.
 
@@ -42,7 +45,26 @@ Git tooling for that.
 
 ## Install
 
-Requires a Rust toolchain and `git` on your `PATH`.
+`git` has to be on your `PATH`; that is the only runtime requirement.
+
+**Pre-built binary** (no Rust toolchain needed):
+
+Download the archive for your platform from the
+[Releases page](https://github.com/s4mux/gitview/releases), extract it, and
+move the binary onto your `$PATH`:
+
+```sh
+# Linux / macOS
+tar -xzf gitview_<version>_<platform>.tar.gz
+mv gitview_<version>_<platform>/gitview ~/.local/bin/   # or anywhere on your PATH
+
+# Windows — extract the .zip and move gitview.exe to a directory in %PATH%
+```
+
+Archives are published for Linux (x86-64 glibc, x86-64 static, arm64), macOS
+(Intel and Apple silicon) and Windows (x86-64), alongside a `SHA256SUMS` file.
+
+**From source** (requires Rust 1.88 or newer):
 
 ```sh
 cargo build --release
@@ -206,6 +228,13 @@ python3 scripts/ansi-check.py "256" "COLORTERM=,TERM=xterm-256color" \
   target/release/gitview /path/to/repo
 ```
 
+## Platforms
+
+Developed and used on macOS. Linux and Windows binaries are built and the unit
+tests run on all three, but the integration tests — which construct fixture
+repositories with `git submodule add` from a local path — only run on Linux and
+macOS, so Windows is the least exercised of the three.
+
 ## License
 
-MIT
+[MIT](LICENSE) © Samuel Remy

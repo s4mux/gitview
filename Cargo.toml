@@ -1,9 +1,15 @@
 [package]
 name = "gitview"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 description = "Browse branches, commits, diffs and submodules of a git repository from the terminal"
 license = "MIT"
+repository = "https://github.com/s4mux/gitview"
+readme = "README.md"
+keywords = ["git", "tui", "terminal", "submodule", "graph"]
+categories = ["command-line-utilities", "development-tools"]
+# ratatui 0.30 sets the floor; clap needs 1.85, everything else is lower.
+rust-version = "1.88"
 
 [dependencies]
 anyhow = "1.0.105"
