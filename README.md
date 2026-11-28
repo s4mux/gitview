@@ -1,1 +1,135 @@
 # gitview
+
+See what you and your colleagues have been working on — branches, commits,
+diffs and submodules — without leaving the terminal.
+
+```
+ gitview  webshop-engine  on main  9 uncommitted  400 commits  14 submodules
+┌ Graph ───────────────────────────────────────────────────────────────────────────────┐
+│●       284ff68  main  origin/main Analyse the cart totals        Samuel Remy    7mo  │
+│◆       79b0355 Merge pull request #124 from placidblob/master     Samuel Remy    7mo  │
+│├─╮                                                                                   │
+││ ●     1c2a193 Tidying up the HTML examples                       Yannis.Kall…   7mo  │
+│◆ │     9a541f8 Merge pull request #125 from TheTechromancer       Samuel Remy    7mo  │
+│├─┼─╮                                                                                 │
+││ │ ●   bcceb23 fixed to follow project syntax conventions         TheTechrom…    7mo  │
+││ │ ●   0b135fc Added reference to new systemd examples            TheTechrom…    7mo  │
+│├─┴─╯                                                                                 │
+│○       690391e ⚑v0.1.0 initial commit                            Samuel Remy    7mo  │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+ 284ff68  Analyse the cart totals
+ Samuel Remy <samuel.remy@example.com>  2026-04-25 08:21  (7mo ago)  parents: 9715380
+┌ Files (1) ─────────────────┐┌ TECHNICAL_NOTE.md (added) ─────────────────────────────┐
+│A TECHNICAL_NOTE.md +314 -0 ││diff --git a/TECHNICAL_NOTE.md b/TECHNICAL_NOTE.md      │
+│                            ││new file mode 100644                                    │
+│                            ││@@ -0,0 +1,314 @@                                       │
+│                            ││+# Technical Debt — Webshop Engine                      │
+└────────────────────────────┘└────────────────────────────────────────────────────────┘
+ j/k move   Tab pane   / search   s submodules   f fetch   y copy sha   ? help   q quit
+```
+
+`gitview` is deliberately small. It does the handful of things that make a
+graphical Git client worth opening — a readable branch graph, a commit's files
+and their diffs, and an honest submodule overview — and nothing else.
+
+## Scope
+
+It reads. The only command that touches the network or the object store is
+`git fetch`, bound to `f`, so you can see what your colleagues pushed. There is
+no staging, no committing, no rebasing, no branch management. Use your normal
+Git tooling for that.
+
+## Install
+
+Requires a Rust toolchain and `git` on your `PATH`.
+
+```sh
+cargo build --release
+cp target/release/gitview ~/.local/bin/   # or anywhere on your PATH
+```
+
+## Use
+
+```sh
+gitview                       # the repository you are standing in
+gitview ~/Projects/some-repo  # any path inside a work tree
+gitview -n 5000               # load more history (default: 2000 commits)
+gitview --order date          # strict reverse chronological order
+gitview --no-mouse            # leave the terminal's text selection alone
+```
+
+### Keys
+
+| Key | What it does |
+| --- | --- |
+| `j` / `k`, arrows | move within the focused pane |
+| `Tab` / `Shift-Tab` | cycle graph, files, diff |
+| `Enter` | jump from the graph to the file list |
+| `Ctrl-d` / `Ctrl-u` | half page down / up |
+| `PgDn` / `PgUp` | full page down / up |
+| `g` / `G`, `Home` / `End` | first / last entry |
+| `h` / `l` | scroll the diff sideways |
+| `/`, then `n` / `N` | search subject, author, sha or ref; next / previous match |
+| `s` | submodule overview |
+| `f` | `git fetch --all --prune` |
+| `o` | toggle topological and date order |
+| `r` | reload from disk |
+| `y` | copy the full sha to the clipboard |
+| `?` | key help |
+| `q`, `Ctrl-c` | quit |
+
+The mouse works too: click a commit or file to select it, wheel to scroll.
+
+## The graph
+
+Each commit gets a lane. A lane lives as long as it is waiting for a specific
+commit; when that commit appears, the lane continues with its first parent and
+new lanes open for any further parents. Junctions are not hand-picked glyphs:
+every cell records which of its four sides carry a line, and that bitmask is
+mapped onto a box-drawing character. That is why crossings like `├─┼─╮` come
+out right instead of approximately right.
+
+Markers: `●` a commit, `◆` a merge, `○` a root commit. Lane colours cycle, and
+ref chips are colour-coded — the checked-out branch is filled, local branches
+are green, remotes magenta, tags yellow.
+
+Only Unicode box-drawing characters are used, so the graph renders the same in
+iTerm2, Terminal.app, Windows Terminal, tmux and over SSH.
+
+## Submodules
+
+`s` opens an overview: state, checked-out commit, branch, uncommitted entries
+and the last commit of each submodule, nested ones indented under their parent.
+
+| Marker | Meaning |
+| --- | --- |
+| `●` | checked-out commit matches what the superproject records |
+| `◆` | moved — the submodule sits on a different commit |
+| `○` | not initialised; run `git submodule update --init` |
+| `✖` | conflict in the submodule entry |
+
+Reading the list is one `git` call and happens at startup; the per-submodule
+details cost several calls each and are read the first time you open the
+overview.
+
+## Why it shells out to git
+
+Every bit of data comes from the `git` binary rather than a Rust Git library.
+That keeps `fetch` working with your SSH agent, keychain and credential
+helpers — the usual sore point with libgit2 bindings — and relies only on
+git's documented, stable output formats.
+
+## Development
+
+```sh
+cargo test                    # unit tests plus rendered-UI tests
+cargo clippy --all-targets
+
+# Render one of your own repositories to stdout and eyeball it:
+GITVIEW_TEST_REPO=~/Projects/some-repo \
+  cargo test --test render real_repository -- --ignored --nocapture
+```
+
+## License
+
+MIT

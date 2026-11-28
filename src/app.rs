@@ -1,0 +1,762 @@
+//! Application state and input handling.
+
+use anyhow::Result;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
+use crate::git::{
+    self,
+    diff::{DiffLine, FileChange},
+    log::{self, Commit, Order},
+    submodule::Submodule,
+};
+use crate::graph::{self, Graph};
+use ratatui::layout::Rect;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Commits,
+    Files,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Graph,
+    Submodules,
+}
+
+/// Messages from background work.
+pub enum Message {
+    FetchFinished(Result<String, String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StatusKind {
+    Info,
+    Error,
+}
+
+pub struct Status {
+    pub text: String,
+    pub kind: StatusKind,
+}
+
+impl Status {
+    fn info(text: impl Into<String>) -> Self {
+        Status {
+            text: text.into(),
+            kind: StatusKind::Info,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Status {
+            text: text.into(),
+            kind: StatusKind::Error,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Search {
+    /// `true` while the query is being typed.
+    pub typing: bool,
+    pub query: String,
+    /// Last submitted query, reused by `n` and `N`.
+    pub last: String,
+}
+
+/// Inner rectangles of the panes, refreshed on every draw so mouse clicks can
+/// be routed without guessing the layout.
+#[derive(Default, Clone, Copy)]
+pub struct Areas {
+    pub commits: Rect,
+    pub files: Rect,
+    pub diff: Rect,
+    pub submodules: Rect,
+}
+
+pub struct App {
+    pub repo: PathBuf,
+    pub repo_name: String,
+    pub head: String,
+    pub dirty: usize,
+    pub order: Order,
+    pub limit: usize,
+
+    pub commits: Vec<Commit>,
+    pub graph: Graph,
+    /// Index into `commits`.
+    pub selected: usize,
+    /// First visible graph row.
+    pub top_row: usize,
+
+    pub files: Vec<FileChange>,
+    pub first_parent_only: bool,
+    pub file_selected: usize,
+    pub files_top: usize,
+
+    pub patch: Vec<DiffLine>,
+    pub patch_scroll: usize,
+    pub patch_hscroll: usize,
+
+    pub submodules: Vec<Submodule>,
+    /// Whether the per-submodule details have been read yet.
+    submodules_enriched: bool,
+    pub submodule_selected: usize,
+    pub submodules_top: usize,
+
+    pub pane: Pane,
+    pub view: View,
+    pub show_help: bool,
+    pub status: Status,
+    pub search: Search,
+    pub fetching: bool,
+    pub quit: bool,
+    pub now: i64,
+
+    /// Viewport heights from the last draw, used for paging.
+    pub commit_rows_visible: usize,
+    pub files_rows_visible: usize,
+    pub patch_rows_visible: usize,
+    pub submodule_rows_visible: usize,
+    pub areas: Areas,
+
+    files_cache: HashMap<String, (Vec<FileChange>, bool)>,
+}
+
+impl App {
+    pub fn new(repo: PathBuf, limit: usize, order: Order) -> Result<Self> {
+        let commits = log::load(&repo, limit, order)?;
+        let graph = graph::build(&commits);
+        let repo_name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| repo.display().to_string());
+
+        let mut app = App {
+            head: git::head_label(&repo),
+            dirty: git::dirty_count(&repo),
+            submodules: git::submodule::list(&repo),
+            repo,
+            repo_name,
+            order,
+            limit,
+            commits,
+            graph,
+            selected: 0,
+            top_row: 0,
+            files: Vec::new(),
+            first_parent_only: false,
+            file_selected: 0,
+            files_top: 0,
+            patch: Vec::new(),
+            patch_scroll: 0,
+            patch_hscroll: 0,
+            submodules_enriched: false,
+            submodule_selected: 0,
+            submodules_top: 0,
+            pane: Pane::Commits,
+            view: View::Graph,
+            show_help: false,
+            status: Status::info(String::new()),
+            search: Search::default(),
+            fetching: false,
+            quit: false,
+            now: log::now(),
+            commit_rows_visible: 0,
+            files_rows_visible: 0,
+            patch_rows_visible: 0,
+            submodule_rows_visible: 0,
+            areas: Areas::default(),
+            files_cache: HashMap::new(),
+        };
+        app.refresh_detail();
+        Ok(app)
+    }
+
+    /// Opens the submodule overview, reading the details on first use.
+    pub fn show_submodules(&mut self) {
+        if !self.has_submodules() {
+            self.status = Status::info("this repository has no submodules");
+            return;
+        }
+        if !self.submodules_enriched {
+            git::submodule::enrich(&self.repo, &mut self.submodules);
+            self.submodules_enriched = true;
+        }
+        self.view = View::Submodules;
+    }
+
+    pub fn selected_commit(&self) -> Option<&Commit> {
+        self.commits.get(self.selected)
+    }
+
+    pub fn has_submodules(&self) -> bool {
+        !self.submodules.is_empty()
+    }
+
+    /// Re-reads the commit list, keeping the selected commit if it survives.
+    pub fn reload(&mut self) {
+        let previous = self.selected_commit().map(|c| c.id.clone());
+        match log::load(&self.repo, self.limit, self.order) {
+            Ok(commits) => {
+                self.commits = commits;
+                self.graph = graph::build(&self.commits);
+                self.files_cache.clear();
+                self.selected = previous
+                    .and_then(|id| self.commits.iter().position(|c| c.id == id))
+                    .unwrap_or(0);
+                self.head = git::head_label(&self.repo);
+                self.dirty = git::dirty_count(&self.repo);
+                self.submodules = git::submodule::list(&self.repo);
+                self.submodules_enriched = false;
+                self.clamp_submodule_selection();
+                self.now = log::now();
+                self.ensure_commit_visible();
+                self.refresh_detail();
+            }
+            Err(err) => self.status = Status::error(err.to_string()),
+        }
+    }
+
+    /// Loads the file list and patch for the selected commit.
+    pub fn refresh_detail(&mut self) {
+        self.files.clear();
+        self.file_selected = 0;
+        self.files_top = 0;
+        self.patch.clear();
+        self.patch_scroll = 0;
+        self.patch_hscroll = 0;
+
+        let Some(commit) = self.commits.get(self.selected).cloned() else {
+            return;
+        };
+        if let Some((files, first_parent_only)) = self.files_cache.get(&commit.id) {
+            self.files = files.clone();
+            self.first_parent_only = *first_parent_only;
+        } else {
+            match git::diff::load_files(&self.repo, &commit) {
+                Ok(loaded) => {
+                    // Keep the cache from growing without bound during long
+                    // scrolling sessions.
+                    if self.files_cache.len() > 256 {
+                        self.files_cache.clear();
+                    }
+                    self.files_cache.insert(
+                        commit.id.clone(),
+                        (loaded.files.clone(), loaded.first_parent_only),
+                    );
+                    self.files = loaded.files;
+                    self.first_parent_only = loaded.first_parent_only;
+                }
+                Err(err) => {
+                    self.status = Status::error(format!("could not read changes: {err}"));
+                    return;
+                }
+            }
+        }
+        self.refresh_patch();
+    }
+
+    pub fn refresh_patch(&mut self) {
+        self.patch.clear();
+        self.patch_scroll = 0;
+        self.patch_hscroll = 0;
+        let Some(commit) = self.commits.get(self.selected) else {
+            return;
+        };
+        let Some(file) = self.files.get(self.file_selected) else {
+            return;
+        };
+        match git::diff::load_patch(&self.repo, commit, &file.path) {
+            Ok(patch) => self.patch = patch,
+            Err(err) => self.status = Status::error(format!("could not read diff: {err}")),
+        }
+    }
+
+    // --- commit list navigation ------------------------------------------
+
+    pub fn select_commit(&mut self, index: usize) {
+        if self.commits.is_empty() {
+            return;
+        }
+        let index = index.min(self.commits.len() - 1);
+        if index == self.selected && !self.files.is_empty() {
+            return;
+        }
+        self.selected = index;
+        self.ensure_commit_visible();
+        self.refresh_detail();
+    }
+
+    fn move_commit(&mut self, delta: isize) {
+        if self.commits.is_empty() {
+            return;
+        }
+        let last = self.commits.len() as isize - 1;
+        let next = (self.selected as isize + delta).clamp(0, last) as usize;
+        if next != self.selected {
+            self.selected = next;
+            self.ensure_commit_visible();
+            self.refresh_detail();
+        }
+    }
+
+    /// Scrolls so the selected commit's row sits inside the viewport.
+    pub fn ensure_commit_visible(&mut self) {
+        let height = self.commit_rows_visible.max(1);
+        let Some(&row) = self.graph.row_of_commit.get(self.selected) else {
+            return;
+        };
+        if row < self.top_row {
+            self.top_row = row;
+        } else if row >= self.top_row + height {
+            self.top_row = row + 1 - height;
+        }
+        let max_top = self.graph.rows.len().saturating_sub(height);
+        self.top_row = self.top_row.min(max_top);
+    }
+
+    /// Selects the commit drawn at a viewport row, used for mouse clicks.
+    fn select_commit_at_row(&mut self, viewport_row: usize) {
+        let row = self.top_row + viewport_row;
+        if row >= self.graph.rows.len() {
+            return;
+        }
+        // Link rows belong to the commit above them.
+        let index = (0..=row)
+            .rev()
+            .find_map(|r| self.graph.rows[r].commit_index());
+        if let Some(index) = index {
+            self.select_commit(index);
+        }
+    }
+
+    // --- file list and patch ---------------------------------------------
+
+    fn move_file(&mut self, delta: isize) {
+        if self.files.is_empty() {
+            return;
+        }
+        let last = self.files.len() as isize - 1;
+        let next = (self.file_selected as isize + delta).clamp(0, last) as usize;
+        if next != self.file_selected {
+            self.file_selected = next;
+            self.ensure_file_visible();
+            self.refresh_patch();
+        }
+    }
+
+    fn ensure_file_visible(&mut self) {
+        let height = self.files_rows_visible.max(1);
+        if self.file_selected < self.files_top {
+            self.files_top = self.file_selected;
+        } else if self.file_selected >= self.files_top + height {
+            self.files_top = self.file_selected + 1 - height;
+        }
+    }
+
+    fn scroll_patch(&mut self, delta: isize) {
+        let height = self.patch_rows_visible.max(1);
+        let max = self.patch.len().saturating_sub(height);
+        let next = (self.patch_scroll as isize + delta).clamp(0, max as isize);
+        self.patch_scroll = next as usize;
+    }
+
+    // --- submodules -------------------------------------------------------
+
+    fn move_submodule(&mut self, delta: isize) {
+        if self.submodules.is_empty() {
+            return;
+        }
+        let last = self.submodules.len() as isize - 1;
+        self.submodule_selected =
+            (self.submodule_selected as isize + delta).clamp(0, last) as usize;
+        let height = self.submodule_rows_visible.max(1);
+        if self.submodule_selected < self.submodules_top {
+            self.submodules_top = self.submodule_selected;
+        } else if self.submodule_selected >= self.submodules_top + height {
+            self.submodules_top = self.submodule_selected + 1 - height;
+        }
+    }
+
+    fn clamp_submodule_selection(&mut self) {
+        if self.submodules.is_empty() {
+            self.submodule_selected = 0;
+            self.submodules_top = 0;
+        } else {
+            self.submodule_selected = self.submodule_selected.min(self.submodules.len() - 1);
+        }
+    }
+
+    // --- search -----------------------------------------------------------
+
+    pub fn run_search(&mut self, forward: bool) {
+        let query = self.search.last.to_lowercase();
+        if query.is_empty() || self.commits.is_empty() {
+            return;
+        }
+        let count = self.commits.len();
+        let matches = |c: &Commit| {
+            c.subject.to_lowercase().contains(&query)
+                || c.author.to_lowercase().contains(&query)
+                || c.id.starts_with(&query)
+                || c.refs.iter().any(|r| r.name.to_lowercase().contains(&query))
+        };
+        // Walk outwards from the current position, wrapping around.
+        for step in 1..=count {
+            let index = if forward {
+                (self.selected + step) % count
+            } else {
+                (self.selected + count - step % count) % count
+            };
+            if matches(&self.commits[index]) {
+                self.select_commit(index);
+                self.status = Status::info(format!("/{}", self.search.last));
+                return;
+            }
+        }
+        self.status = Status::error(format!("no commit matches \"{}\"", self.search.last));
+    }
+
+    // --- actions ----------------------------------------------------------
+
+    pub fn start_fetch(&mut self, tx: &Sender<Message>) {
+        if self.fetching {
+            return;
+        }
+        self.fetching = true;
+        self.status = Status::info("fetching all remotes...");
+        let repo = self.repo.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let result = git::fetch(&repo).map_err(|e| e.to_string());
+            let _ = tx.send(Message::FetchFinished(result));
+        });
+    }
+
+    pub fn handle_message(&mut self, message: Message) {
+        match message {
+            Message::FetchFinished(result) => {
+                self.fetching = false;
+                match result {
+                    Ok(output) => {
+                        let updated = output.lines().filter(|l| l.contains("->")).count();
+                        self.reload();
+                        self.status = Status::info(if updated == 0 {
+                            "fetch: everything already up to date".to_string()
+                        } else {
+                            format!("fetch: {updated} ref(s) updated")
+                        });
+                    }
+                    Err(err) => {
+                        self.status = Status::error(err.lines().next().unwrap_or("fetch failed").to_string())
+                    }
+                }
+            }
+        }
+    }
+
+    fn copy_selected_sha(&mut self) {
+        let Some(commit) = self.selected_commit() else {
+            return;
+        };
+        let id = commit.id.clone();
+        self.status = match git::copy_to_clipboard(&id) {
+            Ok(tool) => Status::info(format!("copied {} to clipboard ({tool})", &id[..id.len().min(7)])),
+            Err(err) => Status::error(err.to_string()),
+        };
+    }
+
+    // --- input ------------------------------------------------------------
+
+    pub fn handle_key(&mut self, key: Key, tx: &Sender<Message>) {
+        if self.search.typing {
+            self.handle_search_key(key);
+            return;
+        }
+        if self.show_help {
+            // Any key closes the help overlay; quitting still works.
+            match key {
+                Key::Char('q') | Key::Esc | Key::Char('?') => self.show_help = false,
+                Key::Quit => self.quit = true,
+                _ => self.show_help = false,
+            }
+            return;
+        }
+
+        match key {
+            Key::Quit => self.quit = true,
+            Key::Char('q') => self.quit = true,
+            Key::Esc => {
+                if self.view == View::Submodules {
+                    self.view = View::Graph;
+                } else {
+                    self.status = Status::info(String::new());
+                }
+            }
+            Key::Char('?') => self.show_help = true,
+            Key::Char('s') => match self.view {
+                View::Graph => self.show_submodules(),
+                View::Submodules => self.view = View::Graph,
+            },
+            Key::Char('f') => self.start_fetch(tx),
+            Key::Char('r') => {
+                self.reload();
+                self.status = Status::info("reloaded");
+            }
+            Key::Char('o') => {
+                self.order = self.order.toggled();
+                self.reload();
+                self.status = Status::info(format!("order: {}", self.order.label()));
+            }
+            Key::Char('y') => self.copy_selected_sha(),
+            Key::Char('/') => {
+                self.search.typing = true;
+                self.search.query.clear();
+            }
+            Key::Char('g') => self.jump_to_edge(true),
+            Key::Char('G') => self.jump_to_edge(false),
+            Key::Char('n') => self.run_search(true),
+            Key::Char('N') => self.run_search(false),
+            Key::Tab => self.cycle_pane(true),
+            Key::BackTab => self.cycle_pane(false),
+            Key::Enter => {
+                if self.view == View::Graph && self.pane == Pane::Commits {
+                    self.pane = Pane::Files;
+                }
+            }
+            Key::Down | Key::Char('j') => self.step(1),
+            Key::Up | Key::Char('k') => self.step(-1),
+            Key::Left | Key::Char('h') => self.horizontal(-1),
+            Key::Right | Key::Char('l') => self.horizontal(1),
+            Key::PageDown => self.page(1),
+            Key::PageUp => self.page(-1),
+            Key::HalfPageDown => self.page_half(1),
+            Key::HalfPageUp => self.page_half(-1),
+            Key::Home => self.jump_to_edge(true),
+            Key::End => self.jump_to_edge(false),
+            // Only meaningful while a search is being typed.
+            Key::Backspace => {}
+            // Unbound keys do nothing.
+            Key::Char(_) => {}
+        }
+    }
+
+    fn handle_search_key(&mut self, key: Key) {
+        match key {
+            Key::Quit => self.quit = true,
+            Key::Esc => {
+                self.search.typing = false;
+                self.search.query.clear();
+            }
+            Key::Enter => {
+                self.search.typing = false;
+                self.search.last = self.search.query.clone();
+                self.run_search(true);
+            }
+            Key::Char(c) => self.search.query.push(c),
+            Key::Backspace => {
+                self.search.query.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_pane(&mut self, forward: bool) {
+        if self.view == View::Submodules {
+            return;
+        }
+        self.pane = match (self.pane, forward) {
+            (Pane::Commits, true) => Pane::Files,
+            (Pane::Files, true) => Pane::Diff,
+            (Pane::Diff, true) => Pane::Commits,
+            (Pane::Commits, false) => Pane::Diff,
+            (Pane::Files, false) => Pane::Commits,
+            (Pane::Diff, false) => Pane::Files,
+        };
+    }
+
+    fn step(&mut self, delta: isize) {
+        match self.view {
+            View::Submodules => self.move_submodule(delta),
+            View::Graph => match self.pane {
+                Pane::Commits => self.move_commit(delta),
+                Pane::Files => self.move_file(delta),
+                Pane::Diff => self.scroll_patch(delta),
+            },
+        }
+    }
+
+    fn horizontal(&mut self, delta: isize) {
+        if self.view == View::Graph && self.pane == Pane::Diff {
+            let next = self.patch_hscroll as isize + delta * 8;
+            self.patch_hscroll = next.clamp(0, 400) as usize;
+        } else {
+            self.cycle_pane(delta > 0);
+        }
+    }
+
+    fn page(&mut self, direction: isize) {
+        let amount = match self.view {
+            View::Submodules => self.submodule_rows_visible,
+            View::Graph => match self.pane {
+                Pane::Commits => self.commit_rows_visible,
+                Pane::Files => self.files_rows_visible,
+                Pane::Diff => self.patch_rows_visible,
+            },
+        }
+        .max(1) as isize;
+        self.step(direction * amount);
+    }
+
+    fn page_half(&mut self, direction: isize) {
+        let amount = match self.view {
+            View::Submodules => self.submodule_rows_visible,
+            View::Graph => match self.pane {
+                Pane::Commits => self.commit_rows_visible,
+                Pane::Files => self.files_rows_visible,
+                Pane::Diff => self.patch_rows_visible,
+            },
+        }
+        .max(2) as isize
+            / 2;
+        self.step(direction * amount.max(1));
+    }
+
+    fn jump_to_edge(&mut self, top: bool) {
+        match self.view {
+            View::Submodules => {
+                self.submodule_selected = if top {
+                    0
+                } else {
+                    self.submodules.len().saturating_sub(1)
+                };
+                self.move_submodule(0);
+            }
+            View::Graph => match self.pane {
+                Pane::Commits => {
+                    let target = if top { 0 } else { self.commits.len().saturating_sub(1) };
+                    self.select_commit(target);
+                }
+                Pane::Files => {
+                    let target = if top { 0 } else { self.files.len().saturating_sub(1) };
+                    if target != self.file_selected {
+                        self.file_selected = target;
+                        self.ensure_file_visible();
+                        self.refresh_patch();
+                    }
+                }
+                Pane::Diff => {
+                    self.patch_scroll = if top {
+                        0
+                    } else {
+                        self.patch
+                            .len()
+                            .saturating_sub(self.patch_rows_visible.max(1))
+                    };
+                }
+            },
+        }
+    }
+
+    pub fn handle_mouse(&mut self, event: MouseInput) {
+        if self.show_help {
+            return;
+        }
+        match event {
+            MouseInput::ScrollDown(x, y) => self.scroll_at(x, y, 3),
+            MouseInput::ScrollUp(x, y) => self.scroll_at(x, y, -3),
+            MouseInput::Click(x, y) => self.click_at(x, y),
+        }
+    }
+
+    fn scroll_at(&mut self, x: u16, y: u16, delta: isize) {
+        if self.view == View::Submodules {
+            if contains(self.areas.submodules, x, y) {
+                self.move_submodule(delta.signum());
+            }
+            return;
+        }
+        if contains(self.areas.commits, x, y) {
+            // Scroll the graph without moving the selection, so you can look
+            // around the way you would with a scroll bar.
+            let height = self.commit_rows_visible.max(1);
+            let max_top = self.graph.rows.len().saturating_sub(height);
+            let next = (self.top_row as isize + delta).clamp(0, max_top as isize);
+            self.top_row = next as usize;
+        } else if contains(self.areas.files, x, y) {
+            self.move_file(delta.signum());
+        } else if contains(self.areas.diff, x, y) {
+            self.scroll_patch(delta);
+        }
+    }
+
+    fn click_at(&mut self, x: u16, y: u16) {
+        if self.view == View::Submodules {
+            if contains(self.areas.submodules, x, y) {
+                let row = (y - self.areas.submodules.y) as usize;
+                let index = self.submodules_top + row;
+                if index < self.submodules.len() {
+                    self.submodule_selected = index;
+                }
+            }
+            return;
+        }
+        if contains(self.areas.commits, x, y) {
+            self.pane = Pane::Commits;
+            self.select_commit_at_row((y - self.areas.commits.y) as usize);
+        } else if contains(self.areas.files, x, y) {
+            self.pane = Pane::Files;
+            let row = (y - self.areas.files.y) as usize;
+            let index = self.files_top + row;
+            if index < self.files.len() && index != self.file_selected {
+                self.file_selected = index;
+                self.refresh_patch();
+            }
+        } else if contains(self.areas.diff, x, y) {
+            self.pane = Pane::Diff;
+        }
+    }
+}
+
+fn contains(area: Rect, x: u16, y: u16) -> bool {
+    area.width > 0
+        && area.height > 0
+        && x >= area.x
+        && x < area.x + area.width
+        && y >= area.y
+        && y < area.y + area.height
+}
+
+/// Input events, decoupled from the terminal backend.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Esc,
+    Tab,
+    BackTab,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    HalfPageUp,
+    HalfPageDown,
+    Home,
+    End,
+    /// Ctrl-C and friends: quit regardless of mode.
+    Quit,
+}
+
+pub enum MouseInput {
+    ScrollUp(u16, u16),
+    ScrollDown(u16, u16),
+    Click(u16, u16),
+}

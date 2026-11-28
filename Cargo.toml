@@ -1,0 +1,20 @@
+[package]
+name = "gitview"
+version = "0.1.0"
+edition = "2021"
+description = "Browse branches, commits, diffs and submodules of a git repository from the terminal"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+ratatui = "0.30.2"
+unicode-width = "0.2.3"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+
+[dev-dependencies]
+tempfile = "3.27.0"
