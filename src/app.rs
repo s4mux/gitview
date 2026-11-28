@@ -13,7 +13,29 @@ use crate::git::{
     submodule::{State, Submodule},
 };
 use crate::graph::{self, Graph};
+use crate::highlight::{self, Highlighter};
 use ratatui::layout::Rect;
+
+/// Everything the command line can configure.
+pub struct Options {
+    pub limit: usize,
+    pub order: Order,
+    pub highlight: bool,
+    pub theme: String,
+    pub tab_width: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            limit: 2000,
+            order: Order::Topo,
+            highlight: true,
+            theme: highlight::DEFAULT_THEME.to_string(),
+            tab_width: 4,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -132,6 +154,8 @@ pub struct App {
     pub dirty: usize,
     pub order: Order,
     pub limit: usize,
+    pub highlighter: Highlighter,
+    pub tab_width: usize,
 
     pub commits: Vec<Commit>,
     pub graph: Graph,
@@ -175,7 +199,15 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(repo: PathBuf, limit: usize, order: Order) -> Result<Self> {
+    pub fn new(repo: PathBuf, options: Options) -> Result<Self> {
+        let Options {
+            limit,
+            order,
+            highlight,
+            theme,
+            tab_width,
+        } = options;
+        let highlighter = Highlighter::new(&theme, highlight)?;
         let commits = log::load(&repo, limit, order)?;
         let graph = graph::build(&commits);
         let repo_name = repo
@@ -192,6 +224,8 @@ impl App {
             stack: Vec::new(),
             order,
             limit,
+            highlighter,
+            tab_width,
             commits,
             graph,
             selected: 0,
@@ -677,6 +711,14 @@ impl App {
                 self.status = Status::info(format!("order: {}", self.order.label()));
             }
             Key::Char('y') => self.copy_selected_sha(),
+            Key::Char('H') => {
+                let on = self.highlighter.toggle();
+                self.status = Status::info(if on {
+                    "syntax highlighting on"
+                } else {
+                    "syntax highlighting off"
+                });
+            }
             Key::Char('/') => {
                 self.search.typing = true;
                 self.search.query.clear();

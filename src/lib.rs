@@ -6,4 +6,5 @@
 pub mod app;
 pub mod git;
 pub mod graph;
+pub mod highlight;
 pub mod ui;

@@ -8,10 +8,12 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Pane, StatusKind, View};
-use crate::git::diff::LineKind;
+use crate::git::diff::{DiffLine, LineKind};
+use crate::highlight::{Fragment, Highlighter};
 use crate::git::log::{self, Commit, RefKind};
 use crate::git::submodule::{State, Submodule};
 use crate::graph::RowKind;
+use syntect::parsing::SyntaxReference;
 
 /// Lane colours, cycled by lane index.
 const LANES: [Color; 8] = [
@@ -509,33 +511,189 @@ fn draw_diff(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
-    let mut lines: Vec<Line> = Vec::new();
-    for line in app
+    // Resolve the grammar once per redraw, not once per line.
+    let syntax = app
+        .files
+        .get(app.file_selected)
+        .and_then(|file| app.highlighter.syntax_for(&file.path));
+
+    let width = inner.width as usize;
+    let lines: Vec<Line> = app
         .patch
         .iter()
         .skip(app.patch_scroll)
         .take(inner.height as usize)
-    {
-        let style = match line.kind {
-            LineKind::Meta => Style::default().fg(Color::DarkGray),
-            LineKind::Hunk => Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            LineKind::Added => Style::default().fg(Color::Green),
-            LineKind::Removed => Style::default().fg(Color::Red),
-            LineKind::Context => Style::default(),
-        };
-        // Horizontal scrolling is done by slicing, so tabs stay aligned.
-        let text: String = line
-            .text
-            .chars()
-            .skip(app.patch_hscroll)
-            .take(inner.width as usize)
-            .collect();
-        lines.push(Line::from(Span::styled(text, style)));
-    }
+        .map(|line| {
+            diff_line(
+                line,
+                syntax,
+                &app.highlighter,
+                app.patch_hscroll,
+                width,
+                app.tab_width,
+            )
+        })
+        .collect();
 
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn diff_line(
+    line: &DiffLine,
+    syntax: Option<&SyntaxReference>,
+    highlighter: &Highlighter,
+    hscroll: usize,
+    width: usize,
+    tab_width: usize,
+) -> Line<'static> {
+    let text = expand_tabs(&line.text, tab_width);
+    // `diff --git`, `index`, `@@` and friends are not source code.
+    let structural = matches!(line.kind, LineKind::Meta | LineKind::Hunk);
+    match syntax {
+        Some(syntax) if !structural => {
+            highlighted_diff_line(&text, line.kind, syntax, highlighter, hscroll, width)
+        }
+        _ => plain_diff_line(&text, line.kind, hscroll, width),
+    }
+}
+
+/// The look without highlighting: the whole line in one colour.
+fn plain_diff_line(text: &str, kind: LineKind, hscroll: usize, width: usize) -> Line<'static> {
+    let style = match kind {
+        LineKind::Meta => Style::default().fg(Color::DarkGray),
+        LineKind::Hunk => Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+        LineKind::Added => Style::default().fg(Color::Green),
+        LineKind::Removed => Style::default().fg(Color::Red),
+        LineKind::Context => Style::default(),
+    };
+    let visible: String = text.chars().skip(hscroll).take(width).collect();
+    Line::from(Span::styled(visible, style))
+}
+
+/// Syntax colours in the foreground, add/remove in the background — the marker
+/// column keeps its green or red so the diff still scans at a glance.
+fn highlighted_diff_line(
+    text: &str,
+    kind: LineKind,
+    syntax: &SyntaxReference,
+    highlighter: &Highlighter,
+    hscroll: usize,
+    width: usize,
+) -> Line<'static> {
+    let (background, marker_color) = match kind {
+        LineKind::Added => (Some(highlighter.added_background()), Color::Green),
+        LineKind::Removed => (Some(highlighter.removed_background()), Color::Red),
+        _ => (None, Color::DarkGray),
+    };
+    let base = match background {
+        Some(bg) => Style::default().bg(bg),
+        None => Style::default(),
+    };
+
+    let mut chars = text.chars();
+    let marker = chars.next();
+    let content: String = chars.collect();
+
+    let mut spans: Vec<Span> = Vec::new();
+    let mut used = 0;
+
+    // The marker scrolls away with everything else.
+    if hscroll == 0 {
+        if let Some(marker) = marker {
+            spans.push(Span::styled(
+                marker.to_string(),
+                base.fg(marker_color).add_modifier(Modifier::BOLD),
+            ));
+            used += 1;
+        }
+    }
+
+    let content_skip = hscroll.saturating_sub(1);
+    let room = width.saturating_sub(used);
+    match highlighter.line(syntax, &content) {
+        Some(fragments) => {
+            let (mut coloured, consumed) = clip_fragments(&fragments, content_skip, room, base);
+            spans.append(&mut coloured);
+            used += consumed;
+        }
+        None => {
+            // Too long to highlight; show it, just without colour.
+            let visible: String = content.chars().skip(content_skip).take(room).collect();
+            used += visible.width();
+            spans.push(Span::styled(visible, base));
+        }
+    }
+
+    // Carry the background to the edge so added and removed lines read as
+    // blocks instead of ragged strips.
+    if background.is_some() && used < width {
+        spans.push(Span::styled(" ".repeat(width - used), base));
+    }
+
+    Line::from(spans)
+}
+
+/// Clips styled runs to a horizontal window, returning the columns used.
+fn clip_fragments(
+    fragments: &[Fragment],
+    skip: usize,
+    width: usize,
+    base: Style,
+) -> (Vec<Span<'static>>, usize) {
+    let mut spans = Vec::new();
+    let mut skipped = 0;
+    let mut used = 0;
+
+    for fragment in fragments {
+        if used >= width {
+            break;
+        }
+        let mut visible = String::new();
+        for ch in fragment.text.chars() {
+            if skipped < skip {
+                skipped += 1;
+                continue;
+            }
+            let w = ch.to_string().width().max(1);
+            if used + w > width {
+                break;
+            }
+            visible.push(ch);
+            used += w;
+        }
+        if !visible.is_empty() {
+            spans.push(Span::styled(visible, base.fg(fragment.color)));
+        }
+    }
+
+    (spans, used)
+}
+
+/// Replaces tabs with spaces up to the next tab stop.
+///
+/// ratatui does not expand tabs: a literal `\t` reaches the terminal and moves
+/// the cursor to its own tab stop, which shifts everything after it out of the
+/// pane. Expanding here keeps indented code aligned.
+fn expand_tabs(text: &str, tab_width: usize) -> String {
+    if !text.contains('\t') {
+        return text.to_string();
+    }
+    let stop = tab_width.max(1);
+    let mut out = String::with_capacity(text.len() + stop);
+    let mut column = 0;
+    for ch in text.chars() {
+        if ch == '\t' {
+            let spaces = stop - (column % stop);
+            out.push_str(&" ".repeat(spaces));
+            column += spaces;
+        } else {
+            out.push(ch);
+            column += ch.to_string().width().max(1);
+        }
+    }
+    out
 }
 
 fn draw_submodule_view(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -786,6 +944,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("o", "toggle topological and date order"),
         ("r", "reload from disk"),
         ("y", "copy the full sha to the clipboard"),
+        ("H", "toggle syntax highlighting"),
         ("mouse", "click to select, wheel to scroll"),
         ("? ", "this help"),
         ("q / Ctrl-c", "quit"),
@@ -851,6 +1010,26 @@ mod tests {
     fn pad_to_fills_to_width() {
         assert_eq!(pad_to("ab", 4), "ab  ");
         assert_eq!(pad_to("abcd", 2), "abcd");
+    }
+
+    #[test]
+    fn tabs_expand_to_the_next_stop() {
+        // Column 0 is the diff marker, so a leading tab lands on column 4.
+        assert_eq!(expand_tabs("+\tcode", 4), "+   code");
+        assert_eq!(expand_tabs("+\tcode", 8), "+       code");
+        // Two tabs from column 1 reach column 8.
+        assert_eq!(expand_tabs(" \t\tdeep", 4), "        deep");
+    }
+
+    #[test]
+    fn tab_free_text_is_untouched() {
+        let text = "+    already spaces";
+        assert_eq!(expand_tabs(text, 4), text);
+    }
+
+    #[test]
+    fn a_zero_tab_width_does_not_divide_by_zero() {
+        assert_eq!(expand_tabs("a\tb", 0), "a b", "a width of 0 behaves as 1");
     }
 
     #[test]

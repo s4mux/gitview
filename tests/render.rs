@@ -4,8 +4,11 @@
 //! `cargo test --test render -- --nocapture` to see the panes as the terminal
 //! would draw them.
 
-use gitview::app::{App, View};
+use gitview::app::{App, Options, View};
 use gitview::git::log::Order;
+use ratatui::buffer::Buffer;
+use ratatui::style::Color;
+use std::collections::HashSet;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 use std::path::Path;
@@ -108,7 +111,39 @@ fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
 }
 
 fn open(repo: &Path) -> App {
-    App::new(repo.to_path_buf(), 100, Order::Topo).expect("repository must open")
+    App::new(repo.to_path_buf(), options(100)).expect("repository must open")
+}
+
+/// Default options with a smaller history limit for the fixtures.
+fn options(limit: usize) -> Options {
+    Options {
+        limit,
+        order: Order::Topo,
+        ..Options::default()
+    }
+}
+
+/// Renders and hands back the raw cells, for asserting on colours.
+fn render_buffer(app: &mut App, width: u16, height: u16) -> Buffer {
+    let mut terminal =
+        Terminal::new(TestBackend::new(width, height)).expect("test backend must initialise");
+    terminal
+        .draw(|frame| gitview::ui::draw(frame, app))
+        .expect("draw must succeed");
+    terminal.backend().buffer().clone()
+}
+
+/// Syntax colours are the only true-colour foregrounds gitview emits, so they
+/// are a reliable signal that highlighting ran.
+fn syntax_colours(buffer: &Buffer) -> HashSet<(u8, u8, u8)> {
+    buffer
+        .content()
+        .iter()
+        .filter_map(|cell| match cell.fg {
+            Color::Rgb(r, g, b) => Some((r, g, b)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -233,7 +268,7 @@ fn empty_repository_renders_an_empty_state() {
     let dir = tempfile::tempdir().expect("could not create a temporary directory");
     git(dir.path(), &["init", "--initial-branch=main", "--quiet"]);
 
-    let mut app = App::new(dir.path().to_path_buf(), 100, Order::Topo)
+    let mut app = App::new(dir.path().to_path_buf(), options(100))
         .expect("an empty repository must still open");
     assert!(app.commits.is_empty());
     assert!(app.selected_commit().is_none());
@@ -304,7 +339,7 @@ fn fixture_with_submodule() -> tempfile::TempDir {
 #[test]
 fn entering_a_submodule_follows_it_and_shows_the_path() {
     let dir = fixture_with_submodule();
-    let mut app = App::new(dir.path().join("super"), 100, Order::Topo)
+    let mut app = App::new(dir.path().join("super"), options(100))
         .expect("superproject must open");
 
     assert_eq!(app.trail(), vec!["super"]);
@@ -354,7 +389,7 @@ fn entering_a_submodule_follows_it_and_shows_the_path() {
 #[test]
 fn leaving_a_submodule_restores_where_you_were() {
     let dir = fixture_with_submodule();
-    let mut app = App::new(dir.path().join("super"), 100, Order::Topo)
+    let mut app = App::new(dir.path().join("super"), options(100))
         .expect("superproject must open");
 
     app.show_submodules();
@@ -388,7 +423,7 @@ fn uninitialised_submodules_cannot_be_entered() {
         &["clone", "--quiet", "super", "clone"],
     );
 
-    let mut app = App::new(dir.path().join("clone"), 100, Order::Topo)
+    let mut app = App::new(dir.path().join("clone"), options(100))
         .expect("clone must open");
     app.show_submodules();
     assert_eq!(app.submodules.len(), 1);
@@ -401,6 +436,109 @@ fn uninitialised_submodules_cannot_be_entered() {
         "the reason is explained, got: {}",
         app.status.text
     );
+}
+
+/// A repository whose newest commit edits a Rust file and indents with a tab.
+fn fixture_with_source() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("could not create a temporary directory");
+    let repo = dir.path();
+
+    git(repo, &["init", "--initial-branch=main", "--quiet"]);
+    write(repo, "code.rs", "fn main() {\n}\n");
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-m", "add code", "--quiet"]);
+
+    write(
+        repo,
+        "code.rs",
+        "fn main() {\n\tlet answer = 42; // the meaning\n}\n",
+    );
+    git(repo, &["commit", "-am", "compute the answer", "--quiet"]);
+
+    dir
+}
+
+#[test]
+fn diffs_are_syntax_highlighted() {
+    let dir = fixture_with_source();
+    let mut app = App::new(dir.path().to_path_buf(), options(100)).expect("repo must open");
+    assert!(app.highlighter.enabled());
+
+    let buffer = render_buffer(&mut app, 110, 30);
+    let colours = syntax_colours(&buffer);
+    assert!(
+        colours.len() >= 3,
+        "keyword, number and comment should differ, got {} colours",
+        colours.len()
+    );
+}
+
+#[test]
+fn highlighting_can_be_turned_off_and_back_on() {
+    let dir = fixture_with_source();
+    let mut app = App::new(
+        dir.path().to_path_buf(),
+        Options {
+            limit: 100,
+            highlight: false,
+            ..Options::default()
+        },
+    )
+    .expect("repo must open");
+
+    assert!(!app.highlighter.enabled());
+    let plain = render_buffer(&mut app, 110, 30);
+    assert!(
+        syntax_colours(&plain).is_empty(),
+        "nothing else in gitview uses true colour"
+    );
+    // The diff is still readable, just in one colour per line.
+    let text: String = (0..30)
+        .map(|y| {
+            (0..110)
+                .map(|x| plain[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect();
+    assert!(text.contains("let answer = 42"), "the patch is still shown");
+
+    app.highlighter.toggle();
+    assert!(!syntax_colours(&render_buffer(&mut app, 110, 30)).is_empty());
+}
+
+#[test]
+fn tabs_are_expanded_so_indented_code_stays_aligned() {
+    let dir = fixture_with_source();
+
+    for (tab_width, expected) in [(4usize, "+   let answer"), (8, "+       let answer")] {
+        let mut app = App::new(
+            dir.path().to_path_buf(),
+            Options {
+                limit: 100,
+                tab_width,
+                ..Options::default()
+            },
+        )
+        .expect("repo must open");
+
+        let buffer = render_buffer(&mut app, 110, 30);
+        assert!(
+            buffer.content().iter().all(|cell| cell.symbol() != "\t"),
+            "a literal tab would shift everything after it out of the pane"
+        );
+
+        let rows: Vec<String> = (0..30)
+            .map(|y| {
+                (0..110)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect();
+        assert!(
+            rows.iter().any(|row| row.contains(expected)),
+            "tab-width {tab_width} should render {expected:?}"
+        );
+    }
 }
 
 /// Renders one of your own repositories, for eyeballing the real thing:
@@ -418,7 +556,7 @@ fn real_repository() {
     let repo = gitview::git::discover(Path::new(&path)).expect("must be a git repository");
 
     let started = std::time::Instant::now();
-    let mut app = App::new(repo, 400, Order::Topo).expect("repository must open");
+    let mut app = App::new(repo, options(400)).expect("repository must open");
     let startup = started.elapsed();
     println!(
         "\nstartup: {:?} for {} commits, {} submodules",
@@ -430,6 +568,75 @@ fn real_repository() {
     println!("\n--- graph: {path} ---");
     for line in render(&mut app, 130, 40) {
         println!("{line}");
+    }
+
+    // Land on a commit that actually touches source code, which is where
+    // highlighting and tab expansion matter.
+    if let Some(index) = app.commits.iter().position(|c| {
+        c.parents.len() == 1
+            && gitview::git::diff::load_files(&app.repo, c)
+                .map(|f| {
+                    f.files.iter().any(|file| {
+                        matches!(
+                            std::path::Path::new(&file.path)
+                                .extension()
+                                .and_then(|e| e.to_str()),
+                            Some("c" | "cpp" | "h" | "hpp" | "rs")
+                        )
+                    })
+                })
+                .unwrap_or(false)
+    }) {
+        app.select_commit(index);
+        app.pane = gitview::app::Pane::Diff;
+
+        // Select the source file itself, not whatever happens to be first.
+        if let Some(file) = app.files.iter().position(|f| {
+            matches!(
+                std::path::Path::new(&f.path)
+                    .extension()
+                    .and_then(|e| e.to_str()),
+                Some("c" | "cpp" | "h" | "hpp" | "rs")
+            )
+        }) {
+            app.file_selected = file;
+            app.refresh_patch();
+            // Scroll past the diff header into the actual code.
+            app.patch_scroll = 5;
+        }
+
+        let buffer = render_buffer(&mut app, 130, 30);
+        println!(
+            "\n--- source diff ({} syntax colours in use) ---",
+            syntax_colours(&buffer).len()
+        );
+        for y in 0..30 {
+            let row: String = (0..130)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect();
+            println!("{}", row.trim_end());
+        }
+
+        let runs = 100;
+        let started = std::time::Instant::now();
+        for _ in 0..runs {
+            let _ = render_buffer(&mut app, 130, 30);
+        }
+        println!(
+            "\nfull-screen redraw, highlighting on: {:?}",
+            started.elapsed() / runs
+        );
+
+        app.highlighter.toggle();
+        let started = std::time::Instant::now();
+        for _ in 0..runs {
+            let _ = render_buffer(&mut app, 130, 30);
+        }
+        println!(
+            "full-screen redraw, highlighting off: {:?}",
+            started.elapsed() / runs
+        );
+        app.highlighter.toggle();
     }
 
     if app.has_submodules() {

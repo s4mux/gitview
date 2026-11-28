@@ -1,7 +1,7 @@
 //! gitview — read-only browser for branches, commits, diffs and submodules.
 
 use anyhow::{Context, Result};
-use gitview::app::{App, Key, Message, MouseInput};
+use gitview::app::{App, Key, Message, MouseInput, Options};
 use gitview::{git, ui};
 use clap::{Parser, ValueEnum};
 use gitview::git::log::Order;
@@ -42,6 +42,18 @@ struct Cli {
     /// Leave the mouse alone, keeping the terminal's own text selection.
     #[arg(long)]
     no_mouse: bool,
+
+    /// Show diffs without syntax highlighting.
+    #[arg(long)]
+    no_highlight: bool,
+
+    /// Colour scheme for the diff. Pass `list` to see the available ones.
+    #[arg(long, default_value = gitview::highlight::DEFAULT_THEME)]
+    theme: String,
+
+    /// Columns a tab occupies in the diff.
+    #[arg(long, default_value_t = 4)]
+    tab_width: usize,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -70,13 +82,29 @@ fn main() -> Result<()> {
         anyhow::bail!("--limit must be at least 1");
     }
 
+    if cli.theme == "list" {
+        for name in gitview::highlight::available_themes() {
+            println!("{name}");
+        }
+        return Ok(());
+    }
+
     let repo = git::discover(&cli.path).with_context(|| {
         format!(
             "could not find a git repository at {}",
             cli.path.display()
         )
     })?;
-    let mut app = App::new(repo, cli.limit, cli.order.into())?;
+    let mut app = App::new(
+        repo,
+        Options {
+            limit: cli.limit,
+            order: cli.order.into(),
+            highlight: !cli.no_highlight,
+            theme: cli.theme,
+            tab_width: cli.tab_width,
+        },
+    )?;
 
     let mouse = !cli.no_mouse;
     let mut terminal = setup(mouse)?;

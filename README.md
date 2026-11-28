@@ -57,6 +57,10 @@ gitview ~/Projects/some-repo  # any path inside a work tree
 gitview -n 5000               # load more history (default: 2000 commits)
 gitview --order date          # strict reverse chronological order
 gitview --no-mouse            # leave the terminal's text selection alone
+gitview --no-highlight        # diffs in plain red and green
+gitview --theme list          # available colour schemes
+gitview --theme InspiredGitHub   # pick one, e.g. for a light terminal
+gitview --tab-width 8         # columns a tab occupies (default: 4)
 ```
 
 ### Keys
@@ -77,6 +81,7 @@ gitview --no-mouse            # leave the terminal's text selection alone
 | `o` | toggle topological and date order |
 | `r` | reload from disk |
 | `y` | copy the full sha to the clipboard |
+| `H` | toggle syntax highlighting |
 | `?` | key help |
 | `q`, `Ctrl-c` | quit |
 
@@ -97,6 +102,43 @@ are green, remotes magenta, tags yellow.
 
 Only Unicode box-drawing characters are used, so the graph renders the same in
 iTerm2, Terminal.app, Windows Terminal, tmux and over SSH.
+
+## Diffs
+
+Diffs are syntax highlighted, with the syntax colours in the foreground and
+added/removed shown as a background tint — the marker column keeps its green
+or red so a diff still scans at a glance. The tint follows the theme's own
+brightness, so light themes get light tints.
+
+Highlighting is per line, from a fresh parser state. A diff shows fragments
+without the file that precedes them, so carrying parser state across hunk
+boundaries would be wrong anyway; the cost is that a block comment or string
+opened further up the file is not recognised. `delta` makes the same trade.
+
+The reason it is on by default is that it is free. Measured on a 538-line C++
+file:
+
+| | cost |
+| --- | --- |
+| loading 75 grammars and 7 themes, once at startup | 1.0 ms |
+| first use of a grammar (lazy regex compilation) | 20 ms |
+| full-screen redraw, highlighting on | 0.97 ms |
+| full-screen redraw, highlighting off | 0.20 ms |
+| the `git show` that fetched the patch | 38 ms |
+
+So highlighting adds under a millisecond to a redraw, against the ~38 ms
+already spent getting the patch. There is no cache and no background thread
+because at that scale there is nothing to hide. `H` or `--no-highlight` turns
+it off, for taste rather than speed.
+
+Lines longer than 1000 characters are passed through unhighlighted: on
+generated or minified code the regex engine degrades by two orders of
+magnitude (4 ms per line instead of 20 µs), and a 4 kB line is not something
+anyone reads in a diff.
+
+Tabs are expanded to spaces, because ratatui does not expand them and a
+literal tab reaching the terminal shifts everything after it out of the pane.
+Set the width with `--tab-width`.
 
 ## Submodules
 
