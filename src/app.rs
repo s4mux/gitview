@@ -9,7 +9,7 @@ use crate::git::{
     self,
     diff::{DiffLine, FileChange},
     log::{self, Commit, Order},
-    submodule::Submodule,
+    submodule::{State, Submodule},
 };
 use crate::graph::{self, Graph};
 use ratatui::layout::Rect;
@@ -68,6 +68,27 @@ pub struct Search {
     pub last: String,
 }
 
+/// A repository the user navigated out of.
+///
+/// The whole context is kept, not just the path, so stepping back out of a
+/// submodule is instant and lands on the commit you came from.
+struct Frame {
+    repo: PathBuf,
+    label: String,
+    head: String,
+    dirty: usize,
+    commits: Vec<Commit>,
+    graph: Graph,
+    selected: usize,
+    top_row: usize,
+    view: View,
+    pane: Pane,
+    submodules: Vec<Submodule>,
+    submodules_enriched: bool,
+    submodule_selected: usize,
+    submodules_top: usize,
+}
+
 /// Inner rectangles of the panes, refreshed on every draw so mouse clicks can
 /// be routed without guessing the layout.
 #[derive(Default, Clone, Copy)]
@@ -80,7 +101,10 @@ pub struct Areas {
 
 pub struct App {
     pub repo: PathBuf,
+    /// Display name of the repository currently open.
     pub repo_name: String,
+    /// Repositories navigated out of, outermost first.
+    stack: Vec<Frame>,
     pub head: String,
     pub dirty: usize,
     pub order: Order,
@@ -142,6 +166,7 @@ impl App {
             submodules: git::submodule::list(&repo),
             repo,
             repo_name,
+            stack: Vec::new(),
             order,
             limit,
             commits,
@@ -175,6 +200,119 @@ impl App {
         };
         app.refresh_detail();
         Ok(app)
+    }
+
+    /// Breadcrumb from the repository gitview was started on to the one open
+    /// now, e.g. `["webshop-engine", "lib/ui-kit"]`.
+    pub fn trail(&self) -> Vec<&str> {
+        let mut parts: Vec<&str> = self.stack.iter().map(|f| f.label.as_str()).collect();
+        parts.push(&self.repo_name);
+        parts
+    }
+
+    pub fn is_nested(&self) -> bool {
+        !self.stack.is_empty()
+    }
+
+    /// Opens the selected submodule as if it were the repository.
+    pub fn enter_submodule(&mut self) {
+        let Some(submodule) = self.submodules.get(self.submodule_selected) else {
+            return;
+        };
+        if submodule.state == State::Uninitialized {
+            self.status = Status::error(format!(
+                "{} is not initialised — run `git submodule update --init`",
+                submodule.path
+            ));
+            return;
+        }
+
+        let label = submodule.path.clone();
+        let path = self.repo.join(&label);
+        let repo = match git::discover(&path) {
+            Ok(repo) => repo,
+            Err(err) => {
+                self.status = Status::error(format!("cannot open {label}: {err}"));
+                return;
+            }
+        };
+
+        let frame = self.snapshot();
+        self.stack.push(frame);
+        self.repo = repo;
+        self.repo_name = label.clone();
+        self.load_repo();
+        self.status = Status::info(format!("entered {label}"));
+    }
+
+    /// Returns to the repository the current one was entered from.
+    pub fn go_back(&mut self) {
+        let Some(frame) = self.stack.pop() else {
+            self.status = Status::info("already at the top-level repository");
+            return;
+        };
+        self.repo = frame.repo;
+        self.repo_name = frame.label;
+        self.head = frame.head;
+        self.dirty = frame.dirty;
+        self.commits = frame.commits;
+        self.graph = frame.graph;
+        self.selected = frame.selected;
+        self.top_row = frame.top_row;
+        self.view = frame.view;
+        self.pane = frame.pane;
+        self.submodules = frame.submodules;
+        self.submodules_enriched = frame.submodules_enriched;
+        self.submodule_selected = frame.submodule_selected;
+        self.submodules_top = frame.submodules_top;
+        self.files_cache.clear();
+        self.refresh_detail();
+        self.status = Status::info(format!("back in {}", self.repo_name));
+    }
+
+    /// Moves the current context out of `self`, ready to be restored later.
+    fn snapshot(&mut self) -> Frame {
+        Frame {
+            repo: self.repo.clone(),
+            label: self.repo_name.clone(),
+            head: std::mem::take(&mut self.head),
+            dirty: self.dirty,
+            commits: std::mem::take(&mut self.commits),
+            graph: std::mem::replace(&mut self.graph, graph::build(&[])),
+            selected: self.selected,
+            top_row: self.top_row,
+            view: self.view,
+            pane: self.pane,
+            submodules: std::mem::take(&mut self.submodules),
+            submodules_enriched: self.submodules_enriched,
+            submodule_selected: self.submodule_selected,
+            submodules_top: self.submodules_top,
+        }
+    }
+
+    /// Reads everything for `self.repo` and resets the view onto its graph.
+    fn load_repo(&mut self) {
+        match log::load(&self.repo, self.limit, self.order) {
+            Ok(commits) => self.commits = commits,
+            Err(err) => {
+                self.status = Status::error(err.to_string());
+                self.commits = Vec::new();
+            }
+        }
+        self.graph = graph::build(&self.commits);
+        self.head = git::head_label(&self.repo);
+        self.dirty = git::dirty_count(&self.repo);
+        self.submodules = git::submodule::list(&self.repo);
+        self.submodules_enriched = false;
+        self.submodule_selected = 0;
+        self.submodules_top = 0;
+        self.selected = 0;
+        self.top_row = 0;
+        self.view = View::Graph;
+        self.pane = Pane::Commits;
+        self.files_cache.clear();
+        self.now = log::now();
+        self.refresh_detail();
     }
 
     /// Opens the submodule overview, reading the details on first use.
@@ -494,6 +632,8 @@ impl App {
             Key::Esc => {
                 if self.view == View::Submodules {
                     self.view = View::Graph;
+                } else if self.is_nested() {
+                    self.go_back();
                 } else {
                     self.status = Status::info(String::new());
                 }
@@ -524,11 +664,11 @@ impl App {
             Key::Char('N') => self.run_search(false),
             Key::Tab => self.cycle_pane(true),
             Key::BackTab => self.cycle_pane(false),
-            Key::Enter => {
-                if self.view == View::Graph && self.pane == Pane::Commits {
-                    self.pane = Pane::Files;
-                }
-            }
+            Key::Enter => match self.view {
+                View::Submodules => self.enter_submodule(),
+                View::Graph if self.pane == Pane::Commits => self.pane = Pane::Files,
+                View::Graph => {}
+            },
             Key::Down | Key::Char('j') => self.step(1),
             Key::Up | Key::Char('k') => self.step(-1),
             Key::Left | Key::Char('h') => self.horizontal(-1),
@@ -539,8 +679,7 @@ impl App {
             Key::HalfPageUp => self.page_half(-1),
             Key::Home => self.jump_to_edge(true),
             Key::End => self.jump_to_edge(false),
-            // Only meaningful while a search is being typed.
-            Key::Backspace => {}
+            Key::Backspace => self.go_back(),
             // Unbound keys do nothing.
             Key::Char(_) => {}
         }

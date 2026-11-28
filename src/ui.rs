@@ -103,13 +103,31 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
-        Span::styled(
-            &app.repo_name,
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  on ", Style::default().fg(Color::DarkGray)),
-        Span::styled(&app.head, Style::default().fg(Color::Green)),
     ];
+
+    // Breadcrumb: the repository gitview started on, then each submodule
+    // entered from it. Only the innermost one is emphasised.
+    let trail = app.trail();
+    let last = trail.len() - 1;
+    for (depth, part) in trail.iter().enumerate() {
+        if depth > 0 {
+            spans.push(Span::styled(
+                " \u{203a} ",
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        spans.push(Span::styled(
+            *part,
+            if depth == last {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+    }
+
+    spans.push(Span::styled("  on ", Style::default().fg(Color::DarkGray)));
+    spans.push(Span::styled(&app.head, Style::default().fg(Color::Green)));
     if app.dirty > 0 {
         spans.push(Span::styled(
             format!("  {} uncommitted", app.dirty),
@@ -709,7 +727,12 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(format!(" {}", app.status.text), style)
     } else if app.view == View::Submodules {
         Span::styled(
-            " j/k move   s back to graph   f fetch   r reload   ? help   q quit",
+            " j/k move   Enter enter   s graph   f fetch   r reload   ? help   q quit",
+            Style::default().fg(Color::DarkGray),
+        )
+    } else if app.is_nested() {
+        Span::styled(
+            " j/k move   Tab pane   Backspace leave submodule   s submodules   f fetch   ? help   q quit",
             Style::default().fg(Color::DarkGray),
         )
     } else {
@@ -750,7 +773,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     let entries: &[(&str, &str)] = &[
         ("j / k, arrows", "move within the focused pane"),
         ("Tab / Shift-Tab", "cycle graph, files, diff"),
-        ("Enter", "jump from the graph to the file list"),
+        ("Enter", "graph: focus the files; submodules: enter it"),
+        ("Backspace", "leave a submodule, back to its parent"),
         ("Ctrl-d / Ctrl-u", "half page down / up"),
         ("PgDn / PgUp", "full page down / up"),
         ("Home / End, g / G", "jump to first / last entry"),

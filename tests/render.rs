@@ -264,6 +264,132 @@ fn tiny_and_odd_terminal_sizes_do_not_panic() {
     }
 }
 
+/// Builds a repository with one real submodule at `lib/child`.
+///
+/// Returns the temporary directory; the superproject is `<dir>/super`.
+fn fixture_with_submodule() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("could not create a temporary directory");
+    let child = dir.path().join("child");
+    let parent = dir.path().join("super");
+    std::fs::create_dir_all(&child).expect("could not create the child directory");
+    std::fs::create_dir_all(&parent).expect("could not create the parent directory");
+
+    git(&child, &["init", "--initial-branch=main", "--quiet"]);
+    write(&child, "lib.rs", "pub fn helper() {}\n");
+    git(&child, &["add", "."]);
+    git(&child, &["commit", "-m", "add the helper", "--quiet"]);
+
+    git(&parent, &["init", "--initial-branch=main", "--quiet"]);
+    write(&parent, "main.rs", "fn main() {}\n");
+    git(&parent, &["add", "."]);
+    git(&parent, &["commit", "-m", "initial commit", "--quiet"]);
+    // Submodules from a local path need explicit opt-in since git 2.38.
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            child.to_str().expect("path must be valid UTF-8"),
+            "lib/child",
+        ],
+    );
+    git(&parent, &["commit", "-m", "add lib/child submodule", "--quiet"]);
+
+    dir
+}
+
+#[test]
+fn entering_a_submodule_follows_it_and_shows_the_path() {
+    let dir = fixture_with_submodule();
+    let mut app = App::new(dir.path().join("super"), 100, Order::Topo)
+        .expect("superproject must open");
+
+    assert_eq!(app.trail(), vec!["super"]);
+    assert!(!app.is_nested());
+
+    app.show_submodules();
+    assert_eq!(app.submodules.len(), 1);
+    assert_eq!(app.submodules[0].path, "lib/child");
+
+    app.enter_submodule();
+
+    assert_eq!(app.trail(), vec!["super", "lib/child"]);
+    assert!(app.is_nested());
+    assert_eq!(app.view, View::Graph, "entering lands on the submodule graph");
+    let subjects: Vec<&str> = app.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, vec!["add the helper"], "now showing child history");
+
+    let screen = render(&mut app, 110, 30);
+    println!("\n--- inside the submodule ---");
+    for line in &screen {
+        println!("{line}");
+    }
+    assert!(
+        screen[0].contains("super \u{203a} lib/child"),
+        "breadcrumb is in the title bar, got: {}",
+        screen[0]
+    );
+    assert!(
+        screen.join("\n").contains("lib.rs"),
+        "the submodule's own files are listed"
+    );
+}
+
+#[test]
+fn leaving_a_submodule_restores_where_you_were() {
+    let dir = fixture_with_submodule();
+    let mut app = App::new(dir.path().join("super"), 100, Order::Topo)
+        .expect("superproject must open");
+
+    app.show_submodules();
+    app.enter_submodule();
+    app.go_back();
+
+    assert_eq!(app.trail(), vec!["super"]);
+    assert!(!app.is_nested());
+    assert_eq!(
+        app.view,
+        View::Submodules,
+        "you land back on the overview you came from"
+    );
+    let subjects: Vec<&str> = app.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert!(
+        subjects.contains(&"add lib/child submodule"),
+        "superproject history is back, got {subjects:?}"
+    );
+
+    // Stepping back from the top level is a no-op, not a crash.
+    app.go_back();
+    assert_eq!(app.trail(), vec!["super"]);
+}
+
+#[test]
+fn uninitialised_submodules_cannot_be_entered() {
+    let dir = fixture_with_submodule();
+    // A plain clone leaves the submodule unpopulated.
+    git(
+        dir.path(),
+        &["clone", "--quiet", "super", "clone"],
+    );
+
+    let mut app = App::new(dir.path().join("clone"), 100, Order::Topo)
+        .expect("clone must open");
+    app.show_submodules();
+    assert_eq!(app.submodules.len(), 1);
+
+    app.enter_submodule();
+
+    assert_eq!(app.trail(), vec!["clone"], "navigation did not happen");
+    assert!(
+        app.status.text.contains("not initialised"),
+        "the reason is explained, got: {}",
+        app.status.text
+    );
+}
+
 /// Renders one of your own repositories, for eyeballing the real thing:
 ///
 /// ```sh
@@ -299,6 +425,12 @@ fn real_repository() {
         println!("submodule details: {:?}", started.elapsed());
         println!("\n--- submodules: {path} ---");
         for line in render(&mut app, 130, 24) {
+            println!("{line}");
+        }
+        // And step into the first submodule, which is the interesting part.
+        app.enter_submodule();
+        println!("\n--- entered: {} ---", app.trail().join(" > "));
+        for line in render(&mut app, 130, 18) {
             println!("{line}");
         }
     } else {

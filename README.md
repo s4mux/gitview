@@ -30,7 +30,8 @@ diffs and submodules — without leaving the terminal.
 
 `gitview` is deliberately small. It does the handful of things that make a
 graphical Git client worth opening — a readable branch graph, a commit's files
-and their diffs, and an honest submodule overview — and nothing else.
+and their diffs, and an honest submodule overview you can step into — and
+nothing else.
 
 ## Scope
 
@@ -64,7 +65,8 @@ gitview --no-mouse            # leave the terminal's text selection alone
 | --- | --- |
 | `j` / `k`, arrows | move within the focused pane |
 | `Tab` / `Shift-Tab` | cycle graph, files, diff |
-| `Enter` | jump from the graph to the file list |
+| `Enter` | graph: focus the file list; overview: enter the submodule |
+| `Backspace` | leave a submodule, back to its parent |
 | `Ctrl-d` / `Ctrl-u` | half page down / up |
 | `PgDn` / `PgUp` | full page down / up |
 | `g` / `G`, `Home` / `End` | first / last entry |
@@ -107,6 +109,17 @@ and the last commit of each submodule, nested ones indented under their parent.
 | `◆` | moved — the submodule sits on a different commit |
 | `○` | not initialised; run `git submodule update --init` |
 | `✖` | conflict in the submodule entry |
+
+`Enter` steps *into* the selected submodule: it becomes the repository, with
+its own branch graph, commits, diffs and nested submodules. The title bar
+tracks where you are, and `Backspace` takes you back out:
+
+```
+ gitview  webshop-engine › lib/ui-kit  on detached at 499e414  32 commits
+```
+
+Stepping back out is instant — the parent's commit list, graph and scroll
+position are kept, so you land on the commit you left from.
 
 Reading the list is one `git` call and happens at startup; the per-submodule
 details cost several calls each and are read the first time you open the
