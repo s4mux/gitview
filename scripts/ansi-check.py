@@ -1,68 +1,105 @@
 #!/usr/bin/env python3
-"""Checks what gitview actually sends to a terminal.
+"""Runs gitview in a pty and reports what it actually wrote.
 
-The rendered-UI tests assert on ratatui's buffer, which happily stores a
-24-bit colour that the terminal in front of you cannot display. Apple Terminal
-is the case that bit us: it reports TERM=xterm-256color, does not set
-COLORTERM, and misreads ESC[48;2;R;G;Bm as separate SGR parameters -- so a
-true-colour background painted the whole diff instead of failing quietly.
+Two things the rendered-UI tests cannot see:
 
-This runs the real binary in a pty of a real size, presses q, and counts the
-colour sequences it wrote. What matters:
+  * A 256-colour terminal must receive no 38;2 or 48;2 at all. ratatui's
+    buffer happily stores a 24-bit colour the terminal cannot display, so only
+    inspecting the bytes proves it was downsampled.
+  * Whether a frame is drawn at all after the first one.
 
-  * a 256-colour terminal must receive no 38;2 or 48;2 at all
-  * turning highlighting on must raise the colour count over --no-highlight
+The master side is drained from a reader thread for the whole run. Draining
+only at the end fills the pty buffer, the program blocks on write, and the
+capture then shows a single frozen frame that looks exactly like a hung
+worker thread. It is not; it is the harness.
 
 Usage:
     python3 scripts/ansi-check.py <label> <ENV=VAL,...> <command...>
 
-    # a repository whose newest commit touches one source file works best
-    python3 scripts/ansi-check.py "256" "COLORTERM=,TERM=xterm-256color" \
-        target/release/gitview /path/to/repo
-
-An empty value unsets the variable, which is how the Apple Terminal case is
-reproduced.
+An empty value unsets the variable, which is how a terminal without
+COLORTERM is reproduced.
 """
-import fcntl, os, pty, struct, subprocess, sys, termios, time
 
-def run(argv, env_overrides, rows=40, cols=130, settle=1.2):
+import fcntl
+import os
+import pty
+import re
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+
+ESCAPE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][B0]")
+
+
+def run(argv, env_overrides, rows=40, cols=130, settle=2.0, keys=b"q"):
+    """Returns (exit code, bytes written, [(seconds, chunk), ...])."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
     env = dict(os.environ)
     for key, value in env_overrides.items():
         if value is None:
             env.pop(key, None)
         else:
             env[key] = value
-    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
-    os.close(slave)
-    time.sleep(settle)          # let it draw at least one full frame
-    os.write(master, b"q")
-    out = b""
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        try:
-            chunk = os.read(master, 1 << 16)
-        except OSError:
-            break
-        if not chunk:
-            break
-        out += chunk
-        if proc.poll() is not None and len(chunk) == 0:
-            break
-    proc.wait(timeout=5)
-    os.close(master)
-    return proc.returncode, out
 
-if __name__ == "__main__":
+    proc = subprocess.Popen(
+        argv, stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True
+    )
+    os.close(slave)
+
+    frames = []
+    started = time.time()
+
+    def drain():
+        while True:
+            try:
+                chunk = os.read(master, 1 << 16)
+            except OSError:
+                return
+            if not chunk:
+                return
+            frames.append((time.time() - started, chunk))
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+
+    time.sleep(settle)
+    if keys:
+        os.write(master, keys)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+    time.sleep(0.2)
+    return proc.returncode, b"".join(c for _, c in frames), frames
+
+
+def visible(data):
+    """The printable text, with escape sequences removed."""
+    return " ".join(p for p in ESCAPE.split(data.decode("utf-8", "replace")) if p.strip())
+
+
+def main():
     label = sys.argv[1]
     overrides = {}
     for pair in sys.argv[2].split(","):
         if not pair:
             continue
-        k, _, v = pair.partition("=")
-        overrides[k] = v or None
-    code, out = run(sys.argv[3:], overrides)
+        key, _, value = pair.partition("=")
+        overrides[key] = value or None
+
+    code, out, frames = run(sys.argv[3:], overrides)
     counts = {seq: out.count(seq.encode()) for seq in ("38;2;", "38;5;", "48;2;", "48;5;")}
-    print(f"  {label:<34} exit={code} bytes={len(out):>6}  "
-          + "  ".join(f"{k}{v:>4}" for k, v in counts.items()))
+    print(
+        f"  {label:<30} exit={code} bytes={len(out):>6} frames={len(frames):>3}  "
+        + "  ".join(f"{k}{v:>4}" for k, v in counts.items())
+    )
+
+
+if __name__ == "__main__":
+    main()
