@@ -336,6 +336,19 @@ fn entering_a_submodule_follows_it_and_shows_the_path() {
         screen.join("\n").contains("lib.rs"),
         "the submodule's own files are listed"
     );
+
+    // Entering must not leave a message sitting on the status bar: the
+    // breadcrumb says where we are, so the key hints are what belongs there.
+    let status_bar = screen.last().expect("there is a status bar");
+    assert!(
+        status_bar.contains("Backspace leave submodule"),
+        "the status bar offers the way back, got: {status_bar}"
+    );
+    assert!(
+        !app.status.is_visible(),
+        "no leftover message, got: {}",
+        app.status.text
+    );
 }
 
 #[test]

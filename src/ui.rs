@@ -719,7 +719,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let left = if !app.status.text.is_empty() {
+    let left = if app.status.is_visible() {
         let style = match app.status.kind {
             StatusKind::Info => Style::default().fg(Color::Cyan),
             StatusKind::Error => Style::default().fg(Color::Red),

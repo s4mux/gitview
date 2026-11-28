@@ -4,6 +4,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use crate::git::{
     self,
@@ -38,9 +39,15 @@ pub enum StatusKind {
     Error,
 }
 
+/// How long a message holds the status bar before the key hints return.
+const INFO_LIFETIME: Duration = Duration::from_secs(4);
+/// Errors linger longer — they are easy to miss and worth reading twice.
+const ERROR_LIFETIME: Duration = Duration::from_secs(8);
+
 pub struct Status {
     pub text: String,
     pub kind: StatusKind,
+    shown_at: Instant,
 }
 
 impl Status {
@@ -48,6 +55,7 @@ impl Status {
         Status {
             text: text.into(),
             kind: StatusKind::Info,
+            shown_at: Instant::now(),
         }
     }
 
@@ -55,7 +63,22 @@ impl Status {
         Status {
             text: text.into(),
             kind: StatusKind::Error,
+            shown_at: Instant::now(),
         }
+    }
+
+    /// Whether this message should still be shown instead of the key hints.
+    pub fn is_visible(&self) -> bool {
+        !self.text.is_empty() && lives_on(self.kind, self.shown_at.elapsed())
+    }
+}
+
+/// Split out from [`Status::is_visible`] so the policy is testable without
+/// having to wait for the clock.
+fn lives_on(kind: StatusKind, age: Duration) -> bool {
+    age < match kind {
+        StatusKind::Info => INFO_LIFETIME,
+        StatusKind::Error => ERROR_LIFETIME,
     }
 }
 
@@ -241,8 +264,9 @@ impl App {
         self.stack.push(frame);
         self.repo = repo;
         self.repo_name = label.clone();
+        // No status message: the breadcrumb in the title bar already says
+        // where we landed, and the key hints are more useful here.
         self.load_repo();
-        self.status = Status::info(format!("entered {label}"));
     }
 
     /// Returns to the repository the current one was entered from.
@@ -267,7 +291,6 @@ impl App {
         self.submodules_top = frame.submodules_top;
         self.files_cache.clear();
         self.refresh_detail();
-        self.status = Status::info(format!("back in {}", self.repo_name));
     }
 
     /// Moves the current context out of `self`, ready to be restored later.
@@ -898,4 +921,34 @@ pub enum MouseInput {
     ScrollUp(u16, u16),
     ScrollDown(u16, u16),
     Click(u16, u16),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_status_never_shows() {
+        assert!(!Status::info(String::new()).is_visible());
+    }
+
+    #[test]
+    fn a_fresh_message_shows() {
+        assert!(Status::info("fetched").is_visible());
+        assert!(Status::error("boom").is_visible());
+    }
+
+    #[test]
+    fn messages_give_the_hints_back() {
+        assert!(lives_on(StatusKind::Info, Duration::from_secs(1)));
+        assert!(!lives_on(StatusKind::Info, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn errors_linger_longer_than_info() {
+        let age = Duration::from_secs(6);
+        assert!(!lives_on(StatusKind::Info, age));
+        assert!(lives_on(StatusKind::Error, age));
+        assert!(!lives_on(StatusKind::Error, Duration::from_secs(9)));
+    }
 }
