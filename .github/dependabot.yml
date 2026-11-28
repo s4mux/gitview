@@ -9,3 +9,6 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    ignore:
+      # The MSRV job pins this on purpose; bumping it would defeat the check.
+      - dependency-name: dtolnay/rust-toolchain
