@@ -82,6 +82,14 @@ cargo build --release
 cp target/release/gitview ~/.local/bin/   # or anywhere on your PATH
 ```
 
+A binary built from a work tree names the commit it came from, so a
+self-built one is always identifiable:
+
+```sh
+$ gitview --version
+gitview 0.0.1 (d318d7d)        # or 0.0.1 (d318d7d-dirty)
+```
+
 ## Use
 
 ```sh

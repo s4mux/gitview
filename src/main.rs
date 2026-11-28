@@ -24,7 +24,7 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(
     name = "gitview",
-    version,
+    version = gitview::VERSION,
     about = "Browse branches, commits, diffs and submodules of a git repository"
 )]
 struct Cli {

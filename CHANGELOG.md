@@ -42,6 +42,8 @@ graphical Git client worth opening.
   the nearest palette entry instead. `--color` overrides it
 - Tabs are expanded to spaces, since a literal tab shifts the rest of the line
   out of the pane. Width via `--tab-width`
+- `--version` names the commit the binary was built from, and marks it
+  `-dirty` when the work tree had uncommitted changes
 
 ### Notes
 
