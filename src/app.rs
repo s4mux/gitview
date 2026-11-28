@@ -263,7 +263,7 @@ impl App {
     }
 
     /// Breadcrumb from the repository gitview was started on to the one open
-    /// now, e.g. `["webshop-engine", "lib/ui-kit"]`.
+    /// now, e.g. `["webshop", "lib/ui-kit"]`.
     pub fn trail(&self) -> Vec<&str> {
         let mut parts: Vec<&str> = self.stack.iter().map(|f| f.label.as_str()).collect();
         parts.push(&self.repo_name);

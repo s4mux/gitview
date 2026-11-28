@@ -124,8 +124,10 @@ fn open(repo: &Path) -> App {
 
 /// Default options with a smaller history limit for the fixtures.
 ///
-/// The colour depth is pinned so the tests do not depend on whatever terminal
-/// happens to run them.
+/// The colour depth is pinned because `Options::default()` detects it from the
+/// environment: a CI runner with no `TERM` resolves to 16 colours, where
+/// highlighting emits named colours only and the colour assertions below find
+/// nothing. Build every test's options on top of this, not on `default()`.
 fn options(limit: usize) -> Options {
     Options {
         limit,
@@ -511,9 +513,8 @@ fn highlighting_can_be_turned_off_and_back_on() {
     let mut app = App::new(
         dir.path().to_path_buf(),
         Options {
-            limit: 100,
             highlight: false,
-            ..Options::default()
+            ..options(100)
         },
     )
     .expect("repo must open");
@@ -546,9 +547,8 @@ fn tabs_are_expanded_so_indented_code_stays_aligned() {
         let mut app = App::new(
             dir.path().to_path_buf(),
             Options {
-                limit: 100,
                 tab_width,
-                ..Options::default()
+                ..options(100)
             },
         )
         .expect("repo must open");
@@ -585,9 +585,8 @@ fn colour_depth_decides_what_the_terminal_is_sent() {
     let mut app = App::new(
         dir.path().to_path_buf(),
         Options {
-            limit: 100,
             depth: ColorDepth::TrueColor,
-            ..Options::default()
+            ..options(100)
         },
     )
     .expect("repo must open");
@@ -598,9 +597,8 @@ fn colour_depth_decides_what_the_terminal_is_sent() {
     let mut app = App::new(
         dir.path().to_path_buf(),
         Options {
-            limit: 100,
             depth: ColorDepth::Ansi256,
-            ..Options::default()
+            ..options(100)
         },
     )
     .expect("repo must open");
@@ -615,9 +613,8 @@ fn colour_depth_decides_what_the_terminal_is_sent() {
     let mut app = App::new(
         dir.path().to_path_buf(),
         Options {
-            limit: 100,
             depth: ColorDepth::Ansi16,
-            ..Options::default()
+            ..options(100)
         },
     )
     .expect("repo must open");
@@ -643,7 +640,7 @@ fn colour_depth_decides_what_the_terminal_is_sent() {
 /// Renders one of your own repositories, for eyeballing the real thing:
 ///
 /// ```sh
-/// GITVIEW_TEST_REPO=~/Projects/webshop-engine \
+/// GITVIEW_TEST_REPO=~/Projects/some-repo \
 ///   cargo test --test render real_repository -- --ignored --nocapture
 /// ```
 #[test]
@@ -653,6 +650,16 @@ fn real_repository() {
         panic!("set GITVIEW_TEST_REPO to a repository path");
     };
     let repo = gitview::git::discover(Path::new(&path)).expect("must be a git repository");
+
+    // Size is overridable so the output can be captured at README width.
+    let cols: u16 = std::env::var("GITVIEW_TEST_COLS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(130);
+    let rows: u16 = std::env::var("GITVIEW_TEST_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
 
     let started = std::time::Instant::now();
     let mut app = App::new(repo, options(400)).expect("repository must open");
@@ -665,7 +672,7 @@ fn real_repository() {
     );
 
     println!("\n--- graph: {path} ---");
-    for line in render(&mut app, 130, 40) {
+    for line in render(&mut app, cols, rows) {
         println!("{line}");
     }
 
@@ -704,13 +711,13 @@ fn real_repository() {
             app.patch_scroll = 5;
         }
 
-        let buffer = render_buffer(&mut app, 130, 30);
+        let buffer = render_buffer(&mut app, cols, rows);
         println!(
             "\n--- source diff ({} syntax colours in use) ---",
             syntax_colours(&buffer).len()
         );
-        for y in 0..30 {
-            let row: String = (0..130)
+        for y in 0..rows {
+            let row: String = (0..cols)
                 .map(|x| buffer[(x, y)].symbol().to_string())
                 .collect();
             println!("{}", row.trim_end());
@@ -719,7 +726,7 @@ fn real_repository() {
         let runs = 100;
         let started = std::time::Instant::now();
         for _ in 0..runs {
-            let _ = render_buffer(&mut app, 130, 30);
+            let _ = render_buffer(&mut app, cols, rows);
         }
         println!(
             "\nfull-screen redraw, highlighting on: {:?}",
@@ -729,7 +736,7 @@ fn real_repository() {
         app.highlighter.toggle();
         let started = std::time::Instant::now();
         for _ in 0..runs {
-            let _ = render_buffer(&mut app, 130, 30);
+            let _ = render_buffer(&mut app, cols, rows);
         }
         println!(
             "full-screen redraw, highlighting off: {:?}",
@@ -743,13 +750,13 @@ fn real_repository() {
         app.show_submodules();
         println!("submodule details: {:?}", started.elapsed());
         println!("\n--- submodules: {path} ---");
-        for line in render(&mut app, 130, 24) {
+        for line in render(&mut app, cols, rows.min(24)) {
             println!("{line}");
         }
         // And step into the first submodule, which is the interesting part.
         app.enter_submodule();
         println!("\n--- entered: {} ---", app.trail().join(" > "));
-        for line in render(&mut app, 130, 18) {
+        for line in render(&mut app, cols, rows.min(18)) {
             println!("{line}");
         }
     } else {

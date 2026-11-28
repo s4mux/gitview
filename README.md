@@ -7,27 +7,31 @@ See what you and your colleagues have been working on — branches, commits,
 diffs and submodules — without leaving the terminal.
 
 ```
- gitview  webshop-engine  on main  9 uncommitted  400 commits  14 submodules
+ gitview  webshop  on main  1 uncommitted  7 commits  1 submodule
 ┌ Graph ───────────────────────────────────────────────────────────────────────────────┐
-│●       284ff68  main  origin/main Analyse the cart totals        Samuel Remy    7mo  │
-│◆       79b0355 Merge pull request #124 from placidblob/master     Samuel Remy    7mo  │
-│├─╮                                                                                   │
-││ ●     1c2a193 Tidying up the HTML examples                       Yannis.Kall…   7mo  │
-│◆ │     9a541f8 Merge pull request #125 from TheTechromancer       Samuel Remy    7mo  │
-│├─┼─╮                                                                                 │
-││ │ ●   bcceb23 fixed to follow project syntax conventions         TheTechrom…    7mo  │
-││ │ ●   0b135fc Added reference to new systemd examples            TheTechrom…    7mo  │
-│├─┴─╯                                                                                 │
-│○       690391e ⚑v0.1.0 initial commit                            Samuel Remy    7mo  │
+│●     ecc0c48 fix/typo Capitalise the project name             Ada Lovelace     2m    │
+││ ●   58ece7e  main  ⚑v0.2.0 Vendor the shared UI kit          Ada Lovelace     2m    │
+││ ◆   561bb9e Merge feature/checkout                           Ada Lovelace     2m    │
+││ ├─╮                                                                                 │
+││ │ ● 057fc9c feature/checkout Apply vouchers before tax       Ada Lovelace     2m    │
+││ │ ● f84c485 Compute the cart total                           Ada Lovelace     2m    │
+│├─╯ │                                                                                 │
+│●   │ 24226bf Pin the dependency versions                      Ada Lovelace     2m    │
+│├───╯                                                                                 │
+│○     c1917cd ⚑v0.1.0 Initial commit                           Ada Lovelace     2m    │
+│                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────┘
- 284ff68  Analyse the cart totals
- Samuel Remy <samuel.remy@example.com>  2026-04-25 08:21  (7mo ago)  parents: 9715380
-┌ Files (1) ─────────────────┐┌ TECHNICAL_NOTE.md (added) ─────────────────────────────┐
-│A TECHNICAL_NOTE.md +314 -0 ││diff --git a/TECHNICAL_NOTE.md b/TECHNICAL_NOTE.md      │
-│                            ││new file mode 100644                                    │
-│                            ││@@ -0,0 +1,314 @@                                       │
-│                            ││+# Technical Debt — Webshop Engine                      │
-└────────────────────────────┘└────────────────────────────────────────────────────────┘
+ 057fc9c  Apply vouchers before tax
+ Ada Lovelace <ada@example.com>  2026-11-28 23:55  (2m ago)  parents: f84c485
+┌ Files (1) ───────────────┐┌ checkout.rs (modified) ──────────────────────────────────┐
+│M checkout.rs        +1 -0││ pub fn total(items: &[Item]) -> Cents {                  │
+│                          ││     items.iter().map(|i| i.price).sum()                  │
+│                          ││ }                                                        │
+│                          ││+pub fn apply_voucher() {}                                │
+│                          ││                                                          │
+│                          ││                                                          │
+│                          ││                                                          │
+└──────────────────────────┘└──────────────────────────────────────────────────────────┘
  j/k move   Tab pane   / search   s submodules   f fetch   y copy sha   ? help   q quit
 ```
 
@@ -63,6 +67,13 @@ mv gitview_<version>_<platform>/gitview ~/.local/bin/   # or anywhere on your PA
 
 Archives are published for Linux (x86-64 glibc, x86-64 static, arm64), macOS
 (Intel and Apple silicon) and Windows (x86-64), alongside a `SHA256SUMS` file.
+
+The macOS binaries are not signed or notarised, so Gatekeeper quarantines them
+on download. Clear the flag once:
+
+```sh
+xattr -d com.apple.quarantine gitview
+```
 
 **From source** (requires Rust 1.88 or newer):
 
@@ -196,7 +207,7 @@ its own branch graph, commits, diffs and nested submodules. The title bar
 tracks where you are, and `Backspace` takes you back out:
 
 ```
- gitview  webshop-engine › lib/ui-kit  on detached at 499e414  32 commits
+ gitview  webshop › lib/ui-kit  on main  1 commit
 ```
 
 Stepping back out is instant — the parent's commit list, graph and scroll

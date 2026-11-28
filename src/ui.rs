@@ -66,6 +66,15 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
+/// `1 commit` but `2 commits`.
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("{count} {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
 fn pad_to(text: &str, width: usize) -> String {
     let w = text.width();
     if w >= width {
@@ -137,7 +146,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
         ));
     }
     spans.push(Span::styled(
-        format!("  {} commits", app.commits.len()),
+        format!("  {}", plural(app.commits.len(), "commit")),
         Style::default().fg(Color::DarkGray),
     ));
     if app.has_submodules() {
@@ -152,7 +161,7 @@ fn draw_title(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::DarkGray)
         };
         spans.push(Span::styled(
-            format!("  {} submodules", app.submodules.len()),
+            format!("  {}", plural(app.submodules.len(), "submodule")),
             style,
         ));
     }
@@ -1009,6 +1018,13 @@ mod tests {
     fn pad_to_fills_to_width() {
         assert_eq!(pad_to("ab", 4), "ab  ");
         assert_eq!(pad_to("abcd", 2), "abcd");
+    }
+
+    #[test]
+    fn plural_agrees_with_the_count() {
+        assert_eq!(plural(0, "commit"), "0 commits");
+        assert_eq!(plural(1, "commit"), "1 commit");
+        assert_eq!(plural(2, "submodule"), "2 submodules");
     }
 
     #[test]
