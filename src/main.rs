@@ -1,11 +1,11 @@
 //! gitview — read-only browser for branches, commits, diffs and submodules.
 
 use anyhow::{Context, Result};
-use gitview::app::{App, Key, Message, MouseInput, Options};
-use gitview::{git, ui};
 use clap::{Parser, ValueEnum};
+use gitview::app::{App, Key, Message, MouseInput, Options};
 use gitview::git::log::Order;
 use gitview::highlight::ColorDepth;
+use gitview::{git, ui};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -121,12 +121,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let repo = git::discover(&cli.path).with_context(|| {
-        format!(
-            "could not find a git repository at {}",
-            cli.path.display()
-        )
-    })?;
+    let repo = git::discover(&cli.path)
+        .with_context(|| format!("could not find a git repository at {}", cli.path.display()))?;
     let mut app = App::new(
         repo,
         Options {
@@ -245,9 +241,7 @@ fn translate_mouse(mouse: MouseEvent) -> Option<MouseInput> {
     match mouse.kind {
         MouseEventKind::ScrollDown => Some(MouseInput::ScrollDown(mouse.column, mouse.row)),
         MouseEventKind::ScrollUp => Some(MouseInput::ScrollUp(mouse.column, mouse.row)),
-        MouseEventKind::Down(MouseButton::Left) => {
-            Some(MouseInput::Click(mouse.column, mouse.row))
-        }
+        MouseEventKind::Down(MouseButton::Left) => Some(MouseInput::Click(mouse.column, mouse.row)),
         _ => None,
     }
 }

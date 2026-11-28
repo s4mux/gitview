@@ -9,10 +9,10 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Pane, StatusKind, View};
 use crate::git::diff::{DiffLine, LineKind};
-use crate::highlight::{Fragment, Highlighter};
 use crate::git::log::{self, Commit, RefKind};
 use crate::git::submodule::{State, Submodule};
 use crate::graph::RowKind;
+use crate::highlight::{Fragment, Highlighter};
 use syntect::parsing::SyntaxReference;
 
 /// Lane colours, cycled by lane index.
@@ -176,8 +176,8 @@ fn draw_graph_view(frame: &mut Frame, area: Rect, app: &mut App) {
     draw_commits(frame, chunks[0], app);
     draw_commit_header(frame, chunks[1], app);
 
-    let detail = Layout::horizontal([Constraint::Percentage(32), Constraint::Fill(1)])
-        .split(chunks[2]);
+    let detail =
+        Layout::horizontal([Constraint::Percentage(32), Constraint::Fill(1)]).split(chunks[2]);
     draw_files(frame, detail[0], app);
     draw_diff(frame, detail[1], app);
 }
@@ -251,11 +251,11 @@ fn draw_commits(frame: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 Color::Black
             };
-            line = line.style(
-                Style::default()
-                    .bg(bg)
-                    .add_modifier(if focused { Modifier::BOLD } else { Modifier::empty() }),
-            );
+            line = line.style(Style::default().bg(bg).add_modifier(if focused {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }));
         }
         lines.push(line);
     }
@@ -466,7 +466,11 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &mut App) {
         if index == app.file_selected {
             line = line.style(
                 Style::default()
-                    .bg(if focused { Color::DarkGray } else { Color::Black })
+                    .bg(if focused {
+                        Color::DarkGray
+                    } else {
+                        Color::Black
+                    })
                     .add_modifier(Modifier::BOLD),
             );
         }
@@ -698,8 +702,7 @@ fn expand_tabs(text: &str, tab_width: usize) -> String {
 }
 
 fn draw_submodule_view(frame: &mut Frame, area: Rect, app: &mut App) {
-    let chunks =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).split(area);
+    let chunks = Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).split(area);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -723,8 +726,11 @@ fn draw_submodule_view(frame: &mut Frame, area: Rect, app: &mut App) {
     } else {
         let width = inner.width as usize;
         let mut lines: Vec<Line> = Vec::new();
-        for index in
-            app.submodules_top..app.submodules.len().min(app.submodules_top + inner.height as usize)
+        for index in app.submodules_top
+            ..app
+                .submodules
+                .len()
+                .min(app.submodules_top + inner.height as usize)
         {
             let sub = &app.submodules[index];
             let mut line = Line::from(submodule_spans(sub, width, app.now));
@@ -812,12 +818,7 @@ fn draw_submodule_detail(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
 
-    let label = |text: &str| {
-        Span::styled(
-            pad_to(text, 10),
-            Style::default().fg(Color::DarkGray),
-        )
-    };
+    let label = |text: &str| Span::styled(pad_to(text, 10), Style::default().fg(Color::DarkGray));
     let lines = vec![
         Line::from(vec![label("path"), Span::raw(sub.path.clone())]),
         Line::from(vec![
@@ -869,10 +870,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         let line = Line::from(vec![
             Span::styled("/", Style::default().fg(Color::Cyan)),
             Span::raw(app.search.query.clone()),
-            Span::styled(
-                "\u{2588}",
-                Style::default().fg(Color::Cyan),
-            ),
+            Span::styled("\u{2588}", Style::default().fg(Color::Cyan)),
         ]);
         frame.render_widget(Paragraph::new(line), area);
         return;

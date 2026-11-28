@@ -7,11 +7,11 @@
 use gitview::app::{App, Options, View};
 use gitview::git::log::Order;
 use gitview::highlight::ColorDepth;
+use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
-use std::collections::HashSet;
-use ratatui::backend::TestBackend;
 use ratatui::Terminal;
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -85,7 +85,14 @@ fn fixture() -> tempfile::TempDir {
     git(repo, &["checkout", "main", "--quiet"]);
     git(
         repo,
-        &["merge", "--no-ff", "feature/auth", "-m", "merge feature/auth", "--quiet"],
+        &[
+            "merge",
+            "--no-ff",
+            "feature/auth",
+            "-m",
+            "merge feature/auth",
+            "--quiet",
+        ],
     );
 
     dir
@@ -169,7 +176,10 @@ fn graph_view_shows_branches_commits_and_diff() {
 
     let text = screen.join("\n");
     assert!(text.contains("gitview"), "title bar is drawn");
-    assert!(text.contains("merge feature/auth"), "merge subject is listed");
+    assert!(
+        text.contains("merge feature/auth"),
+        "merge subject is listed"
+    );
     assert!(text.contains("feature/auth"), "branch chip is listed");
     assert!(text.contains("hotfix"), "unmerged branch is listed");
     assert!(text.contains("v0.1.0"), "tag is listed");
@@ -217,7 +227,10 @@ fn merge_commits_are_diffed_against_the_first_parent() {
         .expect("fixture must contain a merge");
     app.select_commit(merge);
 
-    assert!(app.first_parent_only, "merge detail is relative to parent 1");
+    assert!(
+        app.first_parent_only,
+        "merge detail is relative to parent 1"
+    );
     let names: Vec<&str> = app.files.iter().map(|f| f.path.as_str()).collect();
     assert!(names.contains(&"login.rs"), "merge brings in login.rs");
     assert!(names.contains(&"tokens.rs"), "merge brings in tokens.rs");
@@ -264,7 +277,11 @@ fn repository_without_submodules_reports_none() {
     assert!(!app.has_submodules());
 
     app.show_submodules();
-    assert_eq!(app.view, View::Graph, "nothing to show, so the view stays put");
+    assert_eq!(
+        app.view,
+        View::Graph,
+        "nothing to show, so the view stays put"
+    );
     let screen = render(&mut app, 100, 24);
     let text = screen.join("\n");
     assert!(
@@ -341,7 +358,10 @@ fn fixture_with_submodule() -> tempfile::TempDir {
             "lib/child",
         ],
     );
-    git(&parent, &["commit", "-m", "add lib/child submodule", "--quiet"]);
+    git(
+        &parent,
+        &["commit", "-m", "add lib/child submodule", "--quiet"],
+    );
 
     dir
 }
@@ -349,8 +369,7 @@ fn fixture_with_submodule() -> tempfile::TempDir {
 #[test]
 fn entering_a_submodule_follows_it_and_shows_the_path() {
     let dir = fixture_with_submodule();
-    let mut app = App::new(dir.path().join("super"), options(100))
-        .expect("superproject must open");
+    let mut app = App::new(dir.path().join("super"), options(100)).expect("superproject must open");
 
     assert_eq!(app.trail(), vec!["super"]);
     assert!(!app.is_nested());
@@ -363,9 +382,17 @@ fn entering_a_submodule_follows_it_and_shows_the_path() {
 
     assert_eq!(app.trail(), vec!["super", "lib/child"]);
     assert!(app.is_nested());
-    assert_eq!(app.view, View::Graph, "entering lands on the submodule graph");
+    assert_eq!(
+        app.view,
+        View::Graph,
+        "entering lands on the submodule graph"
+    );
     let subjects: Vec<&str> = app.commits.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(subjects, vec!["add the helper"], "now showing child history");
+    assert_eq!(
+        subjects,
+        vec!["add the helper"],
+        "now showing child history"
+    );
 
     let screen = render(&mut app, 110, 30);
     println!("\n--- inside the submodule ---");
@@ -399,8 +426,7 @@ fn entering_a_submodule_follows_it_and_shows_the_path() {
 #[test]
 fn leaving_a_submodule_restores_where_you_were() {
     let dir = fixture_with_submodule();
-    let mut app = App::new(dir.path().join("super"), options(100))
-        .expect("superproject must open");
+    let mut app = App::new(dir.path().join("super"), options(100)).expect("superproject must open");
 
     app.show_submodules();
     app.enter_submodule();
@@ -428,13 +454,9 @@ fn leaving_a_submodule_restores_where_you_were() {
 fn uninitialised_submodules_cannot_be_entered() {
     let dir = fixture_with_submodule();
     // A plain clone leaves the submodule unpopulated.
-    git(
-        dir.path(),
-        &["clone", "--quiet", "super", "clone"],
-    );
+    git(dir.path(), &["clone", "--quiet", "super", "clone"]);
 
-    let mut app = App::new(dir.path().join("clone"), options(100))
-        .expect("clone must open");
+    let mut app = App::new(dir.path().join("clone"), options(100)).expect("clone must open");
     app.show_submodules();
     assert_eq!(app.submodules.len(), 1);
 
@@ -601,7 +623,11 @@ fn colour_depth_decides_what_the_terminal_is_sent() {
     .expect("repo must open");
     let buffer = render_buffer(&mut app, 110, 30);
     assert_eq!(count_fg(&buffer, is_rgb), 0, "no true colour with 16");
-    assert_eq!(count_fg(&buffer, is_indexed), 0, "no palette indices with 16");
+    assert_eq!(
+        count_fg(&buffer, is_indexed),
+        0,
+        "no palette indices with 16"
+    );
     // And no tinted background either, since none is readable at that depth.
     assert_eq!(
         buffer

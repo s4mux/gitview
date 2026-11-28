@@ -87,7 +87,12 @@ pub fn head_label(repo: &Path) -> String {
 
 pub fn remotes(repo: &Path) -> Vec<String> {
     stdout(repo, &["remote"])
-        .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .map(|s| {
+            s.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
         .unwrap_or_default()
 }
 

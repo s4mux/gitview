@@ -87,9 +87,7 @@ pub fn load(repo: &Path, limit: usize, order: Order) -> Result<Vec<Commit>> {
     }
     let remotes = remotes(repo);
     let limit_arg = format!("-n{limit}");
-    let format = format!(
-        "--format={RS}%H{US}%P{US}%D{US}%an{US}%ae{US}%at{US}%ad{US}%s"
-    );
+    let format = format!("--format={RS}%H{US}%P{US}%D{US}%an{US}%ae{US}%at{US}%ad{US}%s");
     // `--all` covers every ref; HEAD is added explicitly so a detached HEAD
     // still shows up.
     let args = [
@@ -250,13 +248,20 @@ mod tests {
     #[test]
     fn decoration_splits_into_typed_refs() {
         let remotes = vec!["origin".to_string()];
-        let (refs, is_head) =
-            parse_decoration("HEAD -> main, origin/main, tag: v1.0, origin/HEAD", &remotes);
+        let (refs, is_head) = parse_decoration(
+            "HEAD -> main, origin/main, tag: v1.0, origin/HEAD",
+            &remotes,
+        );
         assert!(is_head);
         let kinds: Vec<_> = refs.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,
-            vec![RefKind::Local, RefKind::Tag, RefKind::Remote, RefKind::Remote]
+            vec![
+                RefKind::Local,
+                RefKind::Tag,
+                RefKind::Remote,
+                RefKind::Remote
+            ]
         );
         assert_eq!(refs[0].name, "main");
         assert_eq!(refs[1].name, "v1.0");

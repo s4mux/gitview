@@ -602,7 +602,9 @@ impl App {
             c.subject.to_lowercase().contains(&query)
                 || c.author.to_lowercase().contains(&query)
                 || c.id.starts_with(&query)
-                || c.refs.iter().any(|r| r.name.to_lowercase().contains(&query))
+                || c.refs
+                    .iter()
+                    .any(|r| r.name.to_lowercase().contains(&query))
         };
         // Walk outwards from the current position, wrapping around.
         for step in 1..=count {
@@ -651,7 +653,8 @@ impl App {
                         });
                     }
                     Err(err) => {
-                        self.status = Status::error(err.lines().next().unwrap_or("fetch failed").to_string())
+                        self.status =
+                            Status::error(err.lines().next().unwrap_or("fetch failed").to_string())
                     }
                 }
             }
@@ -664,7 +667,10 @@ impl App {
         };
         let id = commit.id.clone();
         self.status = match git::copy_to_clipboard(&id) {
-            Ok(tool) => Status::info(format!("copied {} to clipboard ({tool})", &id[..id.len().min(7)])),
+            Ok(tool) => Status::info(format!(
+                "copied {} to clipboard ({tool})",
+                &id[..id.len().min(7)]
+            )),
             Err(err) => Status::error(err.to_string()),
         };
     }
@@ -846,11 +852,19 @@ impl App {
             }
             View::Graph => match self.pane {
                 Pane::Commits => {
-                    let target = if top { 0 } else { self.commits.len().saturating_sub(1) };
+                    let target = if top {
+                        0
+                    } else {
+                        self.commits.len().saturating_sub(1)
+                    };
                     self.select_commit(target);
                 }
                 Pane::Files => {
-                    let target = if top { 0 } else { self.files.len().saturating_sub(1) };
+                    let target = if top {
+                        0
+                    } else {
+                        self.files.len().saturating_sub(1)
+                    };
                     if target != self.file_selected {
                         self.file_selected = target;
                         self.ensure_file_visible();

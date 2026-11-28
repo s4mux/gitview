@@ -300,9 +300,18 @@ mod tests {
     #[test]
     fn grammars_are_resolved_from_the_extension() {
         let h = highlighter();
-        assert_eq!(h.syntax_for("src/main.rs").map(|s| s.name.as_str()), Some("Rust"));
-        assert_eq!(h.syntax_for("a/b/thing.cpp").map(|s| s.name.as_str()), Some("C++"));
-        assert_eq!(h.syntax_for("setup.py").map(|s| s.name.as_str()), Some("Python"));
+        assert_eq!(
+            h.syntax_for("src/main.rs").map(|s| s.name.as_str()),
+            Some("Rust")
+        );
+        assert_eq!(
+            h.syntax_for("a/b/thing.cpp").map(|s| s.name.as_str()),
+            Some("C++")
+        );
+        assert_eq!(
+            h.syntax_for("setup.py").map(|s| s.name.as_str()),
+            Some("Python")
+        );
     }
 
     #[test]
@@ -314,8 +323,8 @@ mod tests {
 
     #[test]
     fn disabled_highlighting_resolves_no_grammar() {
-        let h = Highlighter::new(DEFAULT_THEME, false, ColorDepth::TrueColor)
-            .expect("theme must load");
+        let h =
+            Highlighter::new(DEFAULT_THEME, false, ColorDepth::TrueColor).expect("theme must load");
         assert!(h.syntax_for("src/main.rs").is_none());
     }
 
@@ -376,7 +385,10 @@ mod tests {
     fn the_256_palette_hits_the_known_anchors() {
         // Cube corners and the exact cube levels must map onto themselves.
         assert_eq!(ColorDepth::Ansi256.convert(0, 0, 0), Color::Indexed(16));
-        assert_eq!(ColorDepth::Ansi256.convert(255, 255, 255), Color::Indexed(231));
+        assert_eq!(
+            ColorDepth::Ansi256.convert(255, 255, 255),
+            Color::Indexed(231)
+        );
         assert_eq!(ColorDepth::Ansi256.convert(255, 0, 0), Color::Indexed(196));
         assert_eq!(ColorDepth::Ansi256.convert(0, 255, 0), Color::Indexed(46));
         assert_eq!(ColorDepth::Ansi256.convert(0, 0, 255), Color::Indexed(21));

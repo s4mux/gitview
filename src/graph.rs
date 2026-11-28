@@ -79,15 +79,15 @@ pub fn glyph(mask: u8) -> char {
         0 => ' ',
         m if m == UP | DOWN || m == UP || m == DOWN => '\u{2502}', // │
         m if m == LEFT | RIGHT || m == LEFT || m == RIGHT => '\u{2500}', // ─
-        m if m == UP | RIGHT => '\u{2570}',   // ╰
-        m if m == UP | LEFT => '\u{256f}',    // ╯
-        m if m == DOWN | RIGHT => '\u{256d}', // ╭
-        m if m == DOWN | LEFT => '\u{256e}',  // ╮
-        m if m == UP | DOWN | RIGHT => '\u{251c}',  // ├
-        m if m == UP | DOWN | LEFT => '\u{2524}',   // ┤
-        m if m == DOWN | LEFT | RIGHT => '\u{252c}', // ┬
-        m if m == UP | LEFT | RIGHT => '\u{2534}',   // ┴
-        _ => '\u{253c}', // ┼
+        m if m == UP | RIGHT => '\u{2570}',                        // ╰
+        m if m == UP | LEFT => '\u{256f}',                         // ╯
+        m if m == DOWN | RIGHT => '\u{256d}',                      // ╭
+        m if m == DOWN | LEFT => '\u{256e}',                       // ╮
+        m if m == UP | DOWN | RIGHT => '\u{251c}',                 // ├
+        m if m == UP | DOWN | LEFT => '\u{2524}',                  // ┤
+        m if m == DOWN | LEFT | RIGHT => '\u{252c}',               // ┬
+        m if m == UP | LEFT | RIGHT => '\u{2534}',                 // ┴
+        _ => '\u{253c}',                                           // ┼
     }
 }
 
@@ -343,12 +343,7 @@ mod tests {
     #[test]
     fn merge_opens_and_closes_a_second_lane() {
         // m is a merge of b and c; both go back to a.
-        let cs = commits(&[
-            ("m", &["b", "c"]),
-            ("b", &["a"]),
-            ("c", &["a"]),
-            ("a", &[]),
-        ]);
+        let cs = commits(&[("m", &["b", "c"]), ("b", &["a"]), ("c", &["a"]), ("a", &[])]);
         let g = build(&cs);
         let text: Vec<String> = g.rows.iter().map(render).collect();
 
@@ -374,12 +369,7 @@ mod tests {
 
     #[test]
     fn row_of_commit_points_at_commit_rows() {
-        let cs = commits(&[
-            ("m", &["b", "c"]),
-            ("b", &["a"]),
-            ("c", &["a"]),
-            ("a", &[]),
-        ]);
+        let cs = commits(&[("m", &["b", "c"]), ("b", &["a"]), ("c", &["a"]), ("a", &[])]);
         let g = build(&cs);
         for (i, &row) in g.row_of_commit.iter().enumerate() {
             assert_eq!(g.rows[row].commit_index(), Some(i));
