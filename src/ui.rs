@@ -582,9 +582,10 @@ fn highlighted_diff_line(
     hscroll: usize,
     width: usize,
 ) -> Line<'static> {
+    // A 16-colour terminal gets no tint, so the marker carries the meaning.
     let (background, marker_color) = match kind {
-        LineKind::Added => (Some(highlighter.added_background()), Color::Green),
-        LineKind::Removed => (Some(highlighter.removed_background()), Color::Red),
+        LineKind::Added => (highlighter.added_background(), Color::Green),
+        LineKind::Removed => (highlighter.removed_background(), Color::Red),
         _ => (None, Color::DarkGray),
     };
     let base = match background {

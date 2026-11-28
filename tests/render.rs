@@ -6,6 +6,7 @@
 
 use gitview::app::{App, Options, View};
 use gitview::git::log::Order;
+use gitview::highlight::ColorDepth;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use std::collections::HashSet;
@@ -115,10 +116,14 @@ fn open(repo: &Path) -> App {
 }
 
 /// Default options with a smaller history limit for the fixtures.
+///
+/// The colour depth is pinned so the tests do not depend on whatever terminal
+/// happens to run them.
 fn options(limit: usize) -> Options {
     Options {
         limit,
         order: Order::Topo,
+        depth: ColorDepth::TrueColor,
         ..Options::default()
     }
 }
@@ -133,17 +138,22 @@ fn render_buffer(app: &mut App, width: u16, height: u16) -> Buffer {
     terminal.backend().buffer().clone()
 }
 
-/// Syntax colours are the only true-colour foregrounds gitview emits, so they
-/// are a reliable signal that highlighting ran.
-fn syntax_colours(buffer: &Buffer) -> HashSet<(u8, u8, u8)> {
+/// Distinct syntax foregrounds in the buffer.
+///
+/// The rest of gitview only uses named colours, so true-colour values and
+/// palette indices are a reliable signal that highlighting ran.
+fn syntax_colours(buffer: &Buffer) -> HashSet<String> {
     buffer
         .content()
         .iter()
-        .filter_map(|cell| match cell.fg {
-            Color::Rgb(r, g, b) => Some((r, g, b)),
-            _ => None,
-        })
+        .filter(|cell| matches!(cell.fg, Color::Rgb(..) | Color::Indexed(_)))
+        .map(|cell| format!("{:?}", cell.fg))
         .collect()
+}
+
+/// Counts cells whose foreground is of a given colour kind.
+fn count_fg(buffer: &Buffer, kind: fn(&Color) -> bool) -> usize {
+    buffer.content().iter().filter(|c| kind(&c.fg)).count()
 }
 
 #[test]
@@ -539,6 +549,69 @@ fn tabs_are_expanded_so_indented_code_stays_aligned() {
             "tab-width {tab_width} should render {expected:?}"
         );
     }
+}
+
+#[test]
+fn colour_depth_decides_what_the_terminal_is_sent() {
+    // Apple Terminal reports TERM=xterm-256color but cannot render 24-bit
+    // colour, and misreads the sequence as separate SGR parameters — so the
+    // depth must actually change what is emitted, not just be recorded.
+    let dir = fixture_with_source();
+    let is_rgb = |c: &Color| matches!(c, Color::Rgb(..));
+    let is_indexed = |c: &Color| matches!(c, Color::Indexed(_));
+
+    let mut app = App::new(
+        dir.path().to_path_buf(),
+        Options {
+            limit: 100,
+            depth: ColorDepth::TrueColor,
+            ..Options::default()
+        },
+    )
+    .expect("repo must open");
+    let buffer = render_buffer(&mut app, 110, 30);
+    assert!(count_fg(&buffer, is_rgb) > 0, "24-bit emits true colour");
+    assert_eq!(count_fg(&buffer, is_indexed), 0);
+
+    let mut app = App::new(
+        dir.path().to_path_buf(),
+        Options {
+            limit: 100,
+            depth: ColorDepth::Ansi256,
+            ..Options::default()
+        },
+    )
+    .expect("repo must open");
+    let buffer = render_buffer(&mut app, 110, 30);
+    assert_eq!(
+        count_fg(&buffer, is_rgb),
+        0,
+        "a 256-colour terminal must never be sent true colour"
+    );
+    assert!(count_fg(&buffer, is_indexed) > 0, "palette indices instead");
+
+    let mut app = App::new(
+        dir.path().to_path_buf(),
+        Options {
+            limit: 100,
+            depth: ColorDepth::Ansi16,
+            ..Options::default()
+        },
+    )
+    .expect("repo must open");
+    let buffer = render_buffer(&mut app, 110, 30);
+    assert_eq!(count_fg(&buffer, is_rgb), 0, "no true colour with 16");
+    assert_eq!(count_fg(&buffer, is_indexed), 0, "no palette indices with 16");
+    // And no tinted background either, since none is readable at that depth.
+    assert_eq!(
+        buffer
+            .content()
+            .iter()
+            .filter(|c| matches!(c.bg, Color::Rgb(..) | Color::Indexed(_)))
+            .count(),
+        0,
+        "16-colour terminals get a coloured marker, not a tint"
+    );
 }
 
 /// Renders one of your own repositories, for eyeballing the real thing:

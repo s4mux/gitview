@@ -5,6 +5,7 @@ use gitview::app::{App, Key, Message, MouseInput, Options};
 use gitview::{git, ui};
 use clap::{Parser, ValueEnum};
 use gitview::git::log::Order;
+use gitview::highlight::ColorDepth;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -54,6 +55,37 @@ struct Cli {
     /// Columns a tab occupies in the diff.
     #[arg(long, default_value_t = 4)]
     tab_width: usize,
+
+    /// Colour depth to emit. Detection relies on COLORTERM, which some
+    /// terminals do not set even when they support true colour.
+    #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
+    color: ColorArg,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ColorArg {
+    /// Detect from COLORTERM and TERM.
+    Auto,
+    /// 24-bit colour.
+    #[value(name = "24bit")]
+    TrueColor,
+    /// The xterm 256-colour palette.
+    #[value(name = "256")]
+    Ansi256,
+    /// The 16 basic ANSI colours.
+    #[value(name = "16")]
+    Ansi16,
+}
+
+impl From<ColorArg> for ColorDepth {
+    fn from(value: ColorArg) -> Self {
+        match value {
+            ColorArg::Auto => ColorDepth::detect(),
+            ColorArg::TrueColor => ColorDepth::TrueColor,
+            ColorArg::Ansi256 => ColorDepth::Ansi256,
+            ColorArg::Ansi16 => ColorDepth::Ansi16,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -103,6 +135,7 @@ fn main() -> Result<()> {
             highlight: !cli.no_highlight,
             theme: cli.theme,
             tab_width: cli.tab_width,
+            depth: cli.color.into(),
         },
     )?;
 

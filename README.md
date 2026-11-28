@@ -61,6 +61,7 @@ gitview --no-highlight        # diffs in plain red and green
 gitview --theme list          # available colour schemes
 gitview --theme InspiredGitHub   # pick one, e.g. for a light terminal
 gitview --tab-width 8         # columns a tab occupies (default: 4)
+gitview --color 256           # force a colour depth (auto, 24bit, 256, 16)
 ```
 
 ### Keys
@@ -140,6 +141,22 @@ Tabs are expanded to spaces, because ratatui does not expand them and a
 literal tab reaching the terminal shifts everything after it out of the pane.
 Set the width with `--tab-width`.
 
+### Colour depth
+
+Theme colours are 24-bit, and not every terminal can show them, so they are
+downsampled to whatever the terminal advertises: true colour as-is, otherwise
+the nearest entry of the xterm 256-colour palette, otherwise the nearest of
+the 16 ANSI colours — where the diff drops its background tint, because no
+tint stays readable at that depth, and relies on the coloured marker column
+instead.
+
+Detection uses `COLORTERM`, which is the only trustworthy signal: Apple
+Terminal reports `TERM=xterm-256color` but cannot render true colour, and it
+does not ignore the sequence either — it reads `ESC[48;2;22;46;30m` as
+separate SGR parameters, so `46` becomes "background cyan" and the whole diff
+turns into a solid block. If your terminal supports true colour without
+setting `COLORTERM`, pass `--color 24bit`.
+
 ## Submodules
 
 `s` opens an overview: state, checked-out commit, branch, uncommitted entries
@@ -183,6 +200,10 @@ cargo clippy --all-targets
 # Render one of your own repositories to stdout and eyeball it:
 GITVIEW_TEST_REPO=~/Projects/some-repo \
   cargo test --test render real_repository -- --ignored --nocapture
+
+# Check what actually reaches the terminal, which the buffer tests cannot see:
+python3 scripts/ansi-check.py "256" "COLORTERM=,TERM=xterm-256color" \
+  target/release/gitview /path/to/repo
 ```
 
 ## License

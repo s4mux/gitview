@@ -13,7 +13,7 @@ use crate::git::{
     submodule::{State, Submodule},
 };
 use crate::graph::{self, Graph};
-use crate::highlight::{self, Highlighter};
+use crate::highlight::{self, ColorDepth, Highlighter};
 use ratatui::layout::Rect;
 
 /// Everything the command line can configure.
@@ -23,6 +23,7 @@ pub struct Options {
     pub highlight: bool,
     pub theme: String,
     pub tab_width: usize,
+    pub depth: ColorDepth,
 }
 
 impl Default for Options {
@@ -33,6 +34,7 @@ impl Default for Options {
             highlight: true,
             theme: highlight::DEFAULT_THEME.to_string(),
             tab_width: 4,
+            depth: ColorDepth::detect(),
         }
     }
 }
@@ -206,8 +208,9 @@ impl App {
             highlight,
             theme,
             tab_width,
+            depth,
         } = options;
-        let highlighter = Highlighter::new(&theme, highlight)?;
+        let highlighter = Highlighter::new(&theme, highlight, depth)?;
         let commits = log::load(&repo, limit, order)?;
         let graph = graph::build(&commits);
         let repo_name = repo
