@@ -87,7 +87,7 @@ self-built one is always identifiable:
 
 ```sh
 $ gitview --version
-gitview 0.0.1 (a1b2c3d)        # or 0.0.1 (a1b2c3d-dirty)
+gitview 0.1.0 (a1b2c3d)        # or 0.1.0 (a1b2c3d-dirty)
 ```
 
 ## Use
