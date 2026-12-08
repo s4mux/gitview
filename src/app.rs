@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::git::{
     self,
+    changes::{self, Layer, Stash},
     diff::{DiffLine, FileChange},
     log::{self, Commit, Order},
     submodule::{State, Submodule},
@@ -49,6 +50,7 @@ pub enum Pane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Graph,
+    Changes,
     Submodules,
 }
 
@@ -168,6 +170,12 @@ pub struct App {
 
     pub files: Vec<FileChange>,
     pub first_parent_only: bool,
+    pub change_layers: Vec<Layer>,
+    pub stashes: Vec<Stash>,
+    /// Zero selects the working tree; subsequent rows select stashes.
+    pub change_selected: usize,
+    pub changes_top: usize,
+    pub changes_error: bool,
     pub file_selected: usize,
     pub files_top: usize,
 
@@ -235,6 +243,11 @@ impl App {
             top_row: 0,
             files: Vec::new(),
             first_parent_only: false,
+            change_layers: Vec::new(),
+            stashes: Vec::new(),
+            change_selected: 0,
+            changes_top: 0,
+            changes_error: false,
             file_selected: 0,
             files_top: 0,
             patch: Vec::new(),
@@ -388,6 +401,66 @@ impl App {
         self.view = View::Submodules;
     }
 
+    fn show_graph(&mut self) {
+        self.view = View::Graph;
+        self.pane = Pane::Commits;
+        self.refresh_detail();
+    }
+
+    fn show_changes(&mut self) {
+        self.view = View::Changes;
+        self.pane = Pane::Commits;
+        self.change_selected = 0;
+        self.changes_top = 0;
+        self.reload_changes();
+    }
+
+    fn reload_changes(&mut self) {
+        let selection = self.selected_stash().map(|stash| stash.id.clone());
+        self.dirty = git::dirty_count(&self.repo);
+        self.stashes.clear();
+        match changes::list_stashes(&self.repo) {
+            Ok(stashes) => self.stashes = stashes,
+            Err(err) => self.status = Status::error(format!("could not read stashes: {err}")),
+        }
+        self.change_selected = selection
+            .and_then(|id| self.stashes.iter().position(|stash| stash.id == id))
+            .map_or(0, |index| index + 1);
+        self.ensure_change_visible();
+        self.refresh_detail();
+    }
+
+    fn selected_stash(&self) -> Option<&Stash> {
+        self.change_selected
+            .checked_sub(1)
+            .and_then(|i| self.stashes.get(i))
+    }
+
+    fn select_change(&mut self, index: usize) {
+        if index <= self.stashes.len() && index != self.change_selected {
+            self.change_selected = index;
+            self.ensure_change_visible();
+            self.refresh_detail();
+        }
+    }
+
+    pub fn ensure_change_visible(&mut self) {
+        let height = self.commit_rows_visible.max(1);
+        let max_top = (self.stashes.len() + 1).saturating_sub(height);
+        self.changes_top = self.changes_top.min(max_top).min(self.change_selected);
+        if self.change_selected >= self.changes_top + height {
+            self.changes_top = self.change_selected + 1 - height;
+        }
+    }
+
+    fn move_change(&mut self, delta: isize) {
+        let next = self
+            .change_selected
+            .saturating_add_signed(delta)
+            .min(self.stashes.len());
+        self.select_change(next);
+    }
+
     pub fn selected_commit(&self) -> Option<&Commit> {
         self.commits.get(self.selected)
     }
@@ -414,20 +487,46 @@ impl App {
                 self.clamp_submodule_selection();
                 self.now = log::now();
                 self.ensure_commit_visible();
-                self.refresh_detail();
+                if self.view == View::Changes {
+                    self.reload_changes();
+                } else {
+                    self.refresh_detail();
+                }
             }
             Err(err) => self.status = Status::error(err.to_string()),
         }
     }
 
-    /// Loads the file list and patch for the selected commit.
+    /// Loads the file list and patch for the selected source.
     pub fn refresh_detail(&mut self) {
         self.files.clear();
+        self.first_parent_only = false;
+        self.change_layers.clear();
+        self.changes_error = false;
         self.file_selected = 0;
         self.files_top = 0;
         self.patch.clear();
         self.patch_scroll = 0;
         self.patch_hscroll = 0;
+
+        if self.view == View::Changes {
+            let result = match self.selected_stash() {
+                Some(stash) => changes::stash_files(&self.repo, stash),
+                None => changes::working_tree(&self.repo),
+            };
+            match result {
+                Ok((files, layers)) => {
+                    self.files = files;
+                    self.change_layers = layers;
+                    self.refresh_patch();
+                }
+                Err(err) => {
+                    self.changes_error = true;
+                    self.status = Status::error(format!("could not read changes: {err}"));
+                }
+            }
+            return;
+        }
 
         let Some(commit) = self.commits.get(self.selected).cloned() else {
             return;
@@ -463,13 +562,21 @@ impl App {
         self.patch.clear();
         self.patch_scroll = 0;
         self.patch_hscroll = 0;
-        let Some(commit) = self.commits.get(self.selected) else {
-            return;
-        };
         let Some(file) = self.files.get(self.file_selected) else {
             return;
         };
-        match git::diff::load_patch(&self.repo, commit, &file.path) {
+        let result = if self.view == View::Changes {
+            let Some(&layer) = self.change_layers.get(self.file_selected) else {
+                return;
+            };
+            changes::patch(&self.repo, file, layer, self.selected_stash())
+        } else {
+            let Some(commit) = self.commits.get(self.selected) else {
+                return;
+            };
+            git::diff::load_patch(&self.repo, commit, &file.path)
+        };
+        match result {
             Ok(patch) => self.patch = patch,
             Err(err) => self.status = Status::error(format!("could not read diff: {err}")),
         }
@@ -696,8 +803,8 @@ impl App {
             Key::Quit => self.quit = true,
             Key::Char('q') => self.quit = true,
             Key::Esc => {
-                if self.view == View::Submodules {
-                    self.view = View::Graph;
+                if self.view != View::Graph {
+                    self.show_graph();
                 } else if self.is_nested() {
                     self.go_back();
                 } else {
@@ -707,19 +814,26 @@ impl App {
             Key::Char('?') => self.show_help = true,
             Key::Char('s') => match self.view {
                 View::Graph => self.show_submodules(),
-                View::Submodules => self.view = View::Graph,
+                View::Submodules => self.show_graph(),
+                View::Changes if self.has_submodules() => {
+                    self.show_graph();
+                    self.show_submodules();
+                }
+                View::Changes => self.show_submodules(),
             },
+            Key::Char('w') if self.view == View::Changes => self.show_graph(),
+            Key::Char('w') => self.show_changes(),
             Key::Char('f') => self.start_fetch(tx),
             Key::Char('r') => {
-                self.reload();
                 self.status = Status::info("reloaded");
+                self.reload();
             }
             Key::Char('o') => {
                 self.order = self.order.toggled();
                 self.reload();
                 self.status = Status::info(format!("order: {}", self.order.label()));
             }
-            Key::Char('y') => self.copy_selected_sha(),
+            Key::Char('y') if self.view == View::Graph => self.copy_selected_sha(),
             Key::Char('H') => {
                 let on = self.highlighter.toggle();
                 self.status = Status::info(if on {
@@ -728,20 +842,20 @@ impl App {
                     "syntax highlighting off"
                 });
             }
-            Key::Char('/') => {
+            Key::Char('/') if self.view == View::Graph => {
                 self.search.typing = true;
                 self.search.query.clear();
             }
             Key::Char('g') => self.jump_to_edge(true),
             Key::Char('G') => self.jump_to_edge(false),
-            Key::Char('n') => self.run_search(true),
-            Key::Char('N') => self.run_search(false),
+            Key::Char('n') if self.view == View::Graph => self.run_search(true),
+            Key::Char('N') if self.view == View::Graph => self.run_search(false),
             Key::Tab => self.cycle_pane(true),
             Key::BackTab => self.cycle_pane(false),
             Key::Enter => match self.view {
                 View::Submodules => self.enter_submodule(),
-                View::Graph if self.pane == Pane::Commits => self.pane = Pane::Files,
-                View::Graph => {}
+                _ if self.pane == Pane::Commits => self.pane = Pane::Files,
+                _ => {}
             },
             Key::Down | Key::Char('j') => self.step(1),
             Key::Up | Key::Char('k') => self.step(-1),
@@ -796,7 +910,8 @@ impl App {
     fn step(&mut self, delta: isize) {
         match self.view {
             View::Submodules => self.move_submodule(delta),
-            View::Graph => match self.pane {
+            View::Graph | View::Changes => match self.pane {
+                Pane::Commits if self.view == View::Changes => self.move_change(delta),
                 Pane::Commits => self.move_commit(delta),
                 Pane::Files => self.move_file(delta),
                 Pane::Diff => self.scroll_patch(delta),
@@ -805,7 +920,7 @@ impl App {
     }
 
     fn horizontal(&mut self, delta: isize) {
-        if self.view == View::Graph && self.pane == Pane::Diff {
+        if self.view != View::Submodules && self.pane == Pane::Diff {
             let next = self.patch_hscroll as isize + delta * 8;
             self.patch_hscroll = next.clamp(0, 400) as usize;
         } else {
@@ -816,7 +931,7 @@ impl App {
     fn page(&mut self, direction: isize) {
         let amount = match self.view {
             View::Submodules => self.submodule_rows_visible,
-            View::Graph => match self.pane {
+            View::Graph | View::Changes => match self.pane {
                 Pane::Commits => self.commit_rows_visible,
                 Pane::Files => self.files_rows_visible,
                 Pane::Diff => self.patch_rows_visible,
@@ -829,7 +944,7 @@ impl App {
     fn page_half(&mut self, direction: isize) {
         let amount = match self.view {
             View::Submodules => self.submodule_rows_visible,
-            View::Graph => match self.pane {
+            View::Graph | View::Changes => match self.pane {
                 Pane::Commits => self.commit_rows_visible,
                 Pane::Files => self.files_rows_visible,
                 Pane::Diff => self.patch_rows_visible,
@@ -850,7 +965,10 @@ impl App {
                 };
                 self.move_submodule(0);
             }
-            View::Graph => match self.pane {
+            View::Graph | View::Changes => match self.pane {
+                Pane::Commits if self.view == View::Changes => {
+                    self.select_change(if top { 0 } else { self.stashes.len() });
+                }
                 Pane::Commits => {
                     let target = if top {
                         0
@@ -903,6 +1021,10 @@ impl App {
             return;
         }
         if contains(self.areas.commits, x, y) {
+            if self.view == View::Changes {
+                self.move_change(delta.signum());
+                return;
+            }
             // Scroll the graph without moving the selection, so you can look
             // around the way you would with a scroll bar.
             let height = self.commit_rows_visible.max(1);
@@ -929,7 +1051,12 @@ impl App {
         }
         if contains(self.areas.commits, x, y) {
             self.pane = Pane::Commits;
-            self.select_commit_at_row((y - self.areas.commits.y) as usize);
+            let row = (y - self.areas.commits.y) as usize;
+            if self.view == View::Changes {
+                self.select_change(self.changes_top + row);
+            } else {
+                self.select_commit_at_row(row);
+            }
         } else if contains(self.areas.files, x, y) {
             self.pane = Pane::Files;
             let row = (y - self.areas.files.y) as usize;

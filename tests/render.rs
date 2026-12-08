@@ -763,3 +763,129 @@ fn real_repository() {
         println!("\n(no submodules in {path})");
     }
 }
+
+#[test]
+fn local_changes_keep_staged_unstaged_and_untracked_separate() {
+    use gitview::app::Key;
+    use gitview::git::changes::Layer;
+
+    let dir = fixture();
+    let repo = dir.path();
+    let mut app = open(repo);
+    let (tx, _rx) = std::sync::mpsc::channel();
+
+    app.handle_key(Key::Char('w'), &tx);
+    assert!(render(&mut app, 110, 28)
+        .join("\n")
+        .contains("working tree is clean"));
+
+    write(repo, ".git/info/exclude", "ignored.txt\n");
+    write(repo, "ignored.txt", "should not show\n");
+    write(repo, "README.md", "index version\n");
+    git(repo, &["add", "README.md"]);
+    write(repo, "README.md", "worktree version\n");
+    write(repo, "new file.txt", "untracked version\n");
+    let index = std::fs::read(repo.join(".git/index")).unwrap();
+
+    app.handle_key(Key::Char('r'), &tx);
+    assert_eq!(app.view, View::Changes);
+    assert_eq!(
+        app.change_layers,
+        [Layer::Staged, Layer::Unstaged, Layer::Untracked]
+    );
+    assert_eq!(app.files[0].path, "README.md");
+    assert_eq!(app.files[1].path, "README.md");
+    let screen = render(&mut app, 110, 28).join("\n");
+    for expected in [
+        "Working tree (uncommitted)",
+        "[staged]",
+        "[unstaged]",
+        "[untracked]",
+        "+index version",
+    ] {
+        assert!(screen.contains(expected), "missing {expected}:\n{screen}");
+    }
+    assert!(!screen.contains("ignored.txt"));
+
+    app.handle_key(Key::Tab, &tx);
+    app.handle_key(Key::Down, &tx);
+    assert!(app
+        .patch
+        .iter()
+        .any(|line| line.text == "+worktree version"));
+    assert!(app.patch.iter().any(|line| line.text == "-index version"));
+    app.handle_key(Key::Down, &tx);
+    assert!(app
+        .patch
+        .iter()
+        .any(|line| line.text == "+untracked version"));
+    assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index);
+
+    app.handle_key(Key::Esc, &tx);
+    assert_eq!(app.view, View::Graph);
+    assert!(app.change_layers.is_empty());
+}
+
+#[test]
+fn local_changes_browse_stashes_without_applying_them() {
+    use gitview::app::Key;
+    use gitview::git::changes::Layer;
+
+    let dir = fixture();
+    let repo = dir.path();
+    write(repo, "README.md", "older tracked snapshot\n");
+    git(repo, &["stash", "push", "-m", "older snapshot"]);
+    write(repo, "README.md", "newer tracked snapshot\n");
+    write(repo, "saved note.txt", "newer untracked snapshot\n");
+    git(repo, &["stash", "push", "-u", "-m", "newer snapshot"]);
+    let stash_before = gitview::git::stdout(repo, &["stash", "list"]).unwrap();
+
+    let mut app = open(repo);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    app.handle_key(Key::Char('w'), &tx);
+    assert_eq!(app.stashes[0].reference, "stash@{0}");
+    assert!(app.stashes[0].message.ends_with("newer snapshot"));
+    assert!(app.stashes[1].message.ends_with("older snapshot"));
+    app.handle_key(Key::Down, &tx);
+
+    let screen = render(&mut app, 110, 28).join("\n");
+    assert!(screen.contains("stash@{0}"));
+    assert!(screen.contains("+newer tracked snapshot"), "{screen}");
+    assert_eq!(app.change_layers, [Layer::Stash, Layer::StashedUntracked]);
+
+    app.handle_key(Key::Tab, &tx);
+    app.handle_key(Key::Down, &tx);
+    assert!(app
+        .patch
+        .iter()
+        .any(|line| line.text == "+newer untracked snapshot"));
+    assert!(!repo.join("saved note.txt").exists());
+    assert_eq!(
+        gitview::git::stdout(repo, &["stash", "list"]).unwrap(),
+        stash_before
+    );
+    assert!(gitview::git::stdout(repo, &["status", "--porcelain"])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn working_tree_can_show_staged_files_before_the_first_commit() {
+    use gitview::app::Key;
+    use gitview::git::changes::Layer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "--quiet"]);
+    write(repo, "first.txt", "not committed yet\n");
+    git(repo, &["add", "first.txt"]);
+
+    let mut app = open(repo);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    app.handle_key(Key::Char('w'), &tx);
+    assert_eq!(app.change_layers, [Layer::Staged]);
+    assert!(app
+        .patch
+        .iter()
+        .any(|line| line.text == "+not committed yet"));
+}

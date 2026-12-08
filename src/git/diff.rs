@@ -87,7 +87,7 @@ fn tokens(text: &str) -> Vec<&str> {
 
 /// Parses `--name-status -z`: a status token followed by one path, or two
 /// paths for renames and copies.
-fn parse_name_status(text: &str) -> Vec<FileChange> {
+pub(super) fn parse_name_status(text: &str) -> Vec<FileChange> {
     let tokens = tokens(text);
     let mut files = Vec::new();
     let mut i = 0;
@@ -130,7 +130,7 @@ fn parse_name_status(text: &str) -> Vec<FileChange> {
 /// `added TAB deleted TAB path` token, while a rename or copy emits
 /// `added TAB deleted TAB` with an empty path, followed by the preimage and
 /// postimage as two separate tokens.
-fn apply_numstat(files: &mut [FileChange], text: &str) {
+pub(super) fn apply_numstat(files: &mut [FileChange], text: &str) {
     let tokens = tokens(text);
     let mut i = 0;
     while i < tokens.len() {

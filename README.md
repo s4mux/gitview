@@ -32,7 +32,7 @@ diffs and submodules — without leaving the terminal.
 │                          ││                                                          │
 │                          ││                                                          │
 └──────────────────────────┘└──────────────────────────────────────────────────────────┘
- j/k move   Tab pane   / search   s submodules   f fetch   y copy sha   ? help   q quit
+ j/k move   Tab pane   / search   w changes   s submodules   f fetch   y copy sha   ? help   q quit
 ```
 
 `gitview` is deliberately small. It does the handful of things that make a
@@ -118,6 +118,7 @@ gitview --color 256           # force a colour depth (auto, 24bit, 256, 16)
 | `g` / `G`, `Home` / `End` | first / last entry |
 | `h` / `l` | scroll the diff sideways |
 | `/`, then `n` / `N` | search subject, author, sha or ref; next / previous match |
+| `w` | working tree and stashes; press again to go back |
 | `s` | submodule overview |
 | `f` | `git fetch --all --prune` |
 | `o` | toggle topological and date order |
@@ -197,6 +198,18 @@ does not ignore the sequence either — it reads `ESC[48;2;22;46;30m` as
 separate SGR parameters, so `46` becomes "background cyan" and the whole diff
 turns into a solid block. If your terminal supports true colour without
 setting `COLORTERM`, pass `--color 24bit`.
+
+## Working tree and stashes
+
+Press `w` to inspect uncommitted changes. The file pane distinguishes staged,
+unstaged and untracked changes and hides ignored files. If a file is both
+staged and unstaged, select the corresponding row to see each diff separately.
+
+The working tree is selected first, with stashes listed below it, newest first.
+Select a stash to see its files and diffs (including untracked files saved with
+`git stash -u` or `-a`). Use `Tab` to move between the list, files and diff,
+`r` to reload after changing files externally, and `w` or `Esc` to return
+to the graph. These views never stage files or change stashes.
 
 ## Submodules
 
