@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.0.2] - 2026-12-08
 
 ### Added
 
@@ -62,6 +62,6 @@ graphical Git client worth opening.
 - All data comes from the `git` binary rather than a Rust Git library, so
   `fetch` keeps working with SSH agents, keychains and credential helpers
 
-[Unreleased]: https://github.com/s4mux/gitview/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/s4mux/gitview/compare/v0.0.1...v0.1.0
+[Unreleased]: https://github.com/s4mux/gitview/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/s4mux/gitview/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/s4mux/gitview/releases/tag/v0.0.1
