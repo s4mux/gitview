@@ -4,6 +4,7 @@
 //! library: that way credential helpers, SSH agents and keychains all keep
 //! working for `fetch`, and the output formats are stable and well documented.
 
+pub mod changes;
 pub mod diff;
 pub mod log;
 pub mod submodule;
@@ -98,7 +99,7 @@ pub fn remotes(repo: &Path) -> Vec<String> {
 
 /// Number of entries in the work tree that differ from HEAD.
 pub fn dirty_count(repo: &Path) -> usize {
-    stdout(repo, &["status", "--porcelain"])
+    stdout(repo, &["--no-optional-locks", "status", "--porcelain"])
         .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
         .unwrap_or(0)
 }

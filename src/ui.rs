@@ -8,6 +8,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Pane, StatusKind, View};
+use crate::git::changes::Layer;
 use crate::git::diff::{DiffLine, LineKind};
 use crate::git::log::{self, Commit, RefKind};
 use crate::git::submodule::{State, Submodule};
@@ -95,6 +96,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_title(frame, chunks[0], app);
     match app.view {
         View::Graph => draw_graph_view(frame, chunks[1], app),
+        View::Changes => draw_changes_view(frame, chunks[1], app),
         View::Submodules => draw_submodule_view(frame, chunks[1], app),
     }
     draw_status(frame, chunks[2], app);
@@ -187,6 +189,54 @@ fn draw_graph_view(frame: &mut Frame, area: Rect, app: &mut App) {
 
     let detail =
         Layout::horizontal([Constraint::Percentage(32), Constraint::Fill(1)]).split(chunks[2]);
+    draw_files(frame, detail[0], app);
+    draw_diff(frame, detail[1], app);
+}
+
+fn draw_changes_view(frame: &mut Frame, area: Rect, app: &mut App) {
+    let rows = (app.stashes.len().saturating_add(3).min(8) as u16)
+        .min(area.height / 2)
+        .max(1);
+    let chunks = Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).split(area);
+    let focused = app.pane == Pane::Commits;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(focused_border(focused))
+        .title(format!(" Local changes | Stashes ({}) ", app.stashes.len()));
+    let inner = block.inner(chunks[0]);
+    frame.render_widget(block, chunks[0]);
+    app.areas.commits = inner;
+    app.commit_rows_visible = inner.height as usize;
+    app.ensure_change_visible();
+
+    let lines: Vec<Line> = (app.changes_top..=app.stashes.len())
+        .take(inner.height as usize)
+        .map(|index| {
+            let text = if index == 0 {
+                "Working tree (uncommitted)".to_string()
+            } else {
+                let stash = &app.stashes[index - 1];
+                format!("{}  {}", stash.reference, stash.message)
+            };
+            let mut line = Line::raw(fit(&text, inner.width as usize));
+            if index == app.change_selected {
+                line = line.style(
+                    Style::default()
+                        .bg(if focused {
+                            Color::DarkGray
+                        } else {
+                            Color::Black
+                        })
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+            line
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    let detail =
+        Layout::horizontal([Constraint::Percentage(36), Constraint::Fill(1)]).split(chunks[1]);
     draw_files(frame, detail[0], app);
     draw_diff(frame, detail[1], app);
 }
@@ -424,8 +474,15 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &mut App) {
     app.files_rows_visible = inner.height as usize;
 
     if app.files.is_empty() {
+        let empty = if app.changes_error {
+            "could not read changes"
+        } else if app.view == View::Changes && app.change_selected == 0 {
+            "working tree is clean"
+        } else {
+            "no file changes"
+        };
         frame.render_widget(
-            Paragraph::new("no file changes").style(Style::default().fg(Color::DarkGray)),
+            Paragraph::new(empty).style(Style::default().fg(Color::DarkGray)),
             inner,
         );
         return;
@@ -441,25 +498,32 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &mut App) {
             'R' | 'C' => Style::default().fg(Color::Cyan),
             _ => Style::default().fg(Color::Yellow),
         };
-        let counts = if file.binary {
+        let layer = app.change_layers.get(index).copied();
+        let prefix = match layer {
+            Some(layer) => format!("[{}] {} ", layer.label(), file.status),
+            None => format!("{} ", file.status),
+        };
+        let counts = if layer == Some(Layer::Untracked) {
+            String::new()
+        } else if file.binary {
             "bin".to_string()
         } else {
             format!("+{} -{}", file.added, file.deleted)
         };
-        let name_width = width.saturating_sub(counts.width() + 4);
+        let name_width = width.saturating_sub(counts.width() + prefix.width() + 2);
         let name = fit(file.display_path(), name_width);
         let gap = width
-            .saturating_sub(2 + name.width() + counts.width())
+            .saturating_sub(prefix.width() + name.width() + counts.width())
             .max(1);
 
         let mut spans = vec![
-            Span::styled(format!("{} ", file.status), status_style),
+            Span::styled(prefix, status_style),
             Span::raw(name),
             Span::raw(" ".repeat(gap)),
         ];
         if file.binary {
             spans.push(Span::styled(counts, Style::default().fg(Color::DarkGray)));
-        } else {
+        } else if !counts.is_empty() {
             spans.push(Span::styled(
                 format!("+{}", file.added),
                 Style::default().fg(Color::Green),
@@ -490,7 +554,7 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &mut App) {
 
 fn draw_diff(frame: &mut Frame, area: Rect, app: &mut App) {
     let focused = app.pane == Pane::Diff;
-    let title = match app.files.get(app.file_selected) {
+    let mut title = match app.files.get(app.file_selected) {
         Some(file) => match &file.old_path {
             // Renames and copies are only legible with both paths.
             Some(old) => format!(
@@ -503,6 +567,9 @@ fn draw_diff(frame: &mut Frame, area: Rect, app: &mut App) {
         },
         None => " Diff ".to_string(),
     };
+    if let Some(layer) = app.change_layers.get(app.file_selected) {
+        title = format!(" [{}]{}", layer.label(), title);
+    }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(focused_border(focused))
@@ -896,19 +963,25 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             " j/k move   Enter enter   s graph   f fetch   r reload   ? help   q quit",
             Style::default().fg(Color::DarkGray),
         )
+    } else if app.view == View::Changes {
+        Span::styled(
+            " j/k move   Tab pane   w/Esc graph   r reload   ? help   q quit",
+            Style::default().fg(Color::DarkGray),
+        )
     } else if app.is_nested() {
         Span::styled(
-            " j/k move   Tab pane   Backspace leave submodule   s submodules   f fetch   ? help   q quit",
+            " j/k move   Tab pane   Backspace leave submodule   w changes   s submodules   f fetch   ? help   q quit",
             Style::default().fg(Color::DarkGray),
         )
     } else {
         Span::styled(
-            " j/k move   Tab pane   / search   s submodules   f fetch   y copy sha   ? help   q quit",
+            " j/k move   Tab pane   / search   w changes   s submodules   f fetch   y copy sha   ? help   q quit",
             Style::default().fg(Color::DarkGray),
         )
     };
 
     let right = match app.view {
+        View::Changes => format!("{}/{} ", app.change_selected + 1, app.stashes.len() + 1),
         View::Submodules => format!(
             "{}/{} ",
             app.submodule_selected + 1,
@@ -938,7 +1011,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_help(frame: &mut Frame, area: Rect) {
     let entries: &[(&str, &str)] = &[
         ("j / k, arrows", "move within the focused pane"),
-        ("Tab / Shift-Tab", "cycle graph, files, diff"),
+        ("Tab / Shift-Tab", "cycle sources, files, diff"),
         ("Enter", "graph: focus the files; submodules: enter it"),
         ("Backspace", "leave a submodule, back to its parent"),
         ("Ctrl-d / Ctrl-u", "half page down / up"),
@@ -947,6 +1020,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("h / l", "scroll the diff sideways"),
         ("/", "search subject, author, sha or ref"),
         ("n / N", "next / previous match"),
+        ("w", "working tree and stashes"),
         ("s", "submodule overview"),
         ("f", "git fetch --all --prune"),
         ("o", "toggle topological and date order"),

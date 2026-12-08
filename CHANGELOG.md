@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-08
+
+### Added
+
+- Read-only working tree view (`w`) with separate rows and diffs for staged,
+  unstaged and untracked files. Ignored files are excluded, and a clean tree
+  has an explicit empty state.
+- Browse stashes newest first by reference and message. Inspect files and
+  diffs, including untracked files saved with the stash, without applying it.
+
 ## [0.0.1] - 2026-11-29
 
 First release. A read-only browser for the handful of things that make a
@@ -52,5 +62,6 @@ graphical Git client worth opening.
 - All data comes from the `git` binary rather than a Rust Git library, so
   `fetch` keeps working with SSH agents, keychains and credential helpers
 
-[Unreleased]: https://github.com/s4mux/gitview/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/s4mux/gitview/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/s4mux/gitview/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/s4mux/gitview/releases/tag/v0.0.1
